@@ -1,0 +1,5 @@
+# conda-forge からの導入を推奨（imageio-ffmpeg が FFmpeg 実行ファイルを引き込む）
+pillow
+numpy
+imageio
+imageio-ffmpeg

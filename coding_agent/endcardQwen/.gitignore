@@ -1,0 +1,6 @@
+# 連番フレームと出力動画は生成物
+frames/
+out/
+assets_export/
+__pycache__/
+*.pyc

@@ -9,8 +9,8 @@ from endcard import config, timeline  # noqa: E402
 
 phases = {c.name: timeline.Phase(c.delay) for c in config.CHARACTERS}
 print("  t    " + "  ".join(f"{c.name:>8}" for c in config.CHARACTERS))
-t = 3.20
-while t <= 4.40:
+t = config.INTRO_DUR + 3.20
+while t <= config.INTRO_DUR + 4.40:
     vals = [timeline.state(c, phases[c.name], t)["left_raise"] for c in config.CHARACTERS]
     spread = max(vals) - min(vals)
     print(f"{t:5.2f}  " + "  ".join(f"{v:8.3f}" for v in vals) + f"   差={spread:.3f}")

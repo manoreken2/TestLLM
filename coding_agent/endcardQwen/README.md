@@ -1,15 +1,17 @@
 # 森の動物エンドカード
 
 YouTube 動画のエンドカード裏用。**ふくろう / アライグマ / ペンギン**が低い草の地面に並び、
-右下方向へゆっくり一回転前転 → 正面を向いて右手を上げ、プラカードを掲げる 6 秒ループ映像を
-Python (Pillow + FFmpeg) でレンダリングします。
+120 BPM の音楽に合わせて 2 小節ヘッドバンギング → 右下方向へゆっくり一回転前転 → 正面を向いて
+右手を上げ、プラカードを掲げる 10 秒ループ映像を Python (Pillow + FFmpeg) でレンダリングします。
 
 ```
-0.00 ─ 0.60  待機（呼吸・まばたき）
-0.60 ─ 2.20  斜め前（右下）へゆっくり 360° 前転  ※キャラごとに 0.12s ずつずらす
-2.20 ─ 2.55  着地の跳ね返り（スクワッシュ）
-2.55 ─ 3.10  右手を上げてプラカードを提示（バウンドして停止）
-2.85 ─ 6.00  ホールド：プラカードを掲げたまま**左手でバイバイ（2 Hz・3 匹同期）**
+0.00 ─ 4.00  ヘッドバンギング（120 BPM・4拍子・2小節／「左・左・右・右」×2 を同期）
+             ※強拍で大きくせん断＋縦スクワッシュ、拍位置で強弱（グルーヴ）
+4.00 ─ 6.00  回転（4拍子＝1小節）: 予備動作から**急激に**360°回転 → 着地 → プラカード提示
+6.00 ─ 10.00 ホールド（2小節）: プラカードを掲げたまま**左手でバイバイ（2 Hz・3 匹同期）**
+             ※この間、**落ち葉（紅葉・カエデ・イチョウ）**が手前にひらひら（5.8s から出現、末尾でフェードアウト）
+
+全体 = 5 小節（10 秒）  構成: HVB 2 小節 + 回転 1 小節 + バイバイ 2 小節
 ```
 
 | キャラ | 位置 | プラカード |
@@ -33,31 +35,40 @@ $PY = "C:\miniforge3\envs\anim\python.exe"
 
 # 主要コマだけを出力して構成を確認（速い）
 & $PY -m endcard.render --stills
-& $PY tools\contact_sheet.py            # out/contact_sheet.png に 8 コマ一覧
+& $PY tools\contact_sheet.py            # out/contact_sheet.png にコンタクトシート
 
-# 本番レンダリング（1920x1080 / 30fps / 6s）
+# ★ 推奨: 直接生成（PNG 経由せずメモリから高速に動画化 / 5 小節=10 秒）
+& $PY -m endcard.render --direct --codec libsvtav1 --crf 34 --preset 6 --jobs 8 --gif
+#   → out/endcard_1080p_av1.mp4（AV1 10 秒）と out/preview.gif
+& $PY -m endcard.render --direct --codec libx264 --crf 17 --preset slow --jobs 8   # H.264 投稿用
+& $PY -m endcard.render --direct --codec libsvtav1 --crf 34 --preset 6 --loops 2   # 2 ループ(20 秒)
+
+# 従来法（連番 PNG を作ってから再エンコード / 透過 ProRes も可）
 & $PY -m endcard.render --gif --alpha --jobs 8
-
-# 2 回ループ（12 秒）の高圧縮 MP4 を、既存フレームから作り直す
 & $PY -m endcard.render --skip-frames --no-video --hq --loops 2 `
     --codec libx265   --crf 30 --preset slow     # H.265
-& $PY -m endcard.render --skip-frames --no-video --hq --loops 2 `
-    --codec libsvtav1 --crf 34 --preset 4        # AV1
 ```
 
 ### 出力
 
 | ファイル | 内容 |
 |---|---|
+| `out/endcard_1080p_av1.mp4` | **AV1（SVT-AV1）・10 秒**。`--direct` で生成（PNG 経由なし） |
 | `out/endcard_1080p.mp4` | H.264・背景あり。そのまま投稿動画に使える |
-| `out/endcard_1080p_x2_h265.mp4` | **2 回ループ（12 秒）/ H.265・CRF 30**。`-tag:v hvc1` 付き |
-| `out/endcard_1080p_x2_av1.mp4` | **2 回ループ（12 秒）/ AV1（SVT-AV1）・CRF 34** |
-| `out/endcard_alpha.mov` | ProRes 4444 透過。編集ソフトで別背景に重ねられる |
+| `out/endcard_1080p_x2_h265.mp4` | **2 回ループ（20 秒）/ H.265・CRF 30**。`-tag:v hvc1` 付き |
+| `out/endcard_1080p_x2_av1.mp4` | **2 回ループ（20 秒）/ AV1（SVT-AV1）・CRF 34** |
+| `out/endcard_alpha.mov` | ProRes 4444 透過。編集ソフトで別背景に重ねられる（従来法 `--alpha`） |
 | `out/preview.gif` | 640px・15fps の確認用ループ（不透明） |
-| `out/preview_alpha.webp` | 640px・20fps の透過ループ（ブラウザ確認用） |
 | `out/stills/` | `--stills` 時のキーフレーム |
-| `frames/` | 連番 PNG（**透過 RGBA**）。MP4 / GIF 化時に背景を合成 |
+| `frames/` | 連番 PNG（**透過 RGBA**、従来法のみ）。MP4 / GIF 化時に背景を合成 |
 | `assets_export/` | `--export` 時のレイヤー素材（背景・キャラ・プラカード） |
+
+### 動画生成の2方式
+
+- **`--direct`（推奨・高速）**: フレームをメモリ上で合成し、並列描画のまま FFmpeg エンコーダへ
+  直接ストリームする。連番 PNG の書き出し/読み戻しが無いので速い。GIF も同じ描画結果から生成。
+- **従来法（PNG 経由）**: `frames/` に連番 RGBA PNG を書き、`encode_*` で読み直して動画化。
+  透過 ProRes（`--alpha`）や `--skip-frames` による再エンコードははこちらを使う。
 
 ### 高圧縮 2 ループ版の実測
 
@@ -66,9 +77,9 @@ $PY = "C:\miniforge3\envs\anim\python.exe"
 | `endcard_1080p_x2_h265.mp4` | libx265 CRF 30 / slow | 863 kbps | 平均絶対差分 2.04 / 255 |
 | `endcard_1080p_x2_av1.mp4` | libsvtav1 CRF 34 / preset 4 | 1.30 Mbps | 平均絶対差分 1.66 / 255 |
 
-どちらも 1920×1080 / 30fps / yuv420p / `+faststart`、12.0 秒。同じ 12 秒を H.264 CRF 17 で作ると約 4.8 MB なので、**H.265 で約 1/3.7、AV1 で約 1/2.5** です。画質確認は `tools/quality_diff.py` を使います。
+どちらも 1920×1080 / 30fps / yuv420p / `+faststart`、20.0 秒。10 秒を H.264 で作ると大きいので、**H.265 / AV1 で大きく削減**できます。画質確認は `tools/quality_diff.py` を使います。
 
-> 6 秒ループを 2 回つないでいるため、6.0 秒地点でループ頭の待機ポーズに戻ります（6 秒版と同じ挙動）。
+> 10 秒ループ（ヘッドバンギング → 前転 → ホールド）を 2 回つないでいるため、10.0 秒地点でヘッドバンギングの頭に戻ります。
 
 ### オプション
 
@@ -93,9 +104,10 @@ endcard/
   config.py       解像度・タイミング・キャラ配置・配色（まずここを触る）
   timeline.py     イージングと時刻→姿勢パラメータの変換
   characters.py   キャラ描画（足元原点のローカル座標）と回転用スプライト生成
-  background.py   森の地面（1 枚だけ生成して使い回す）
+  background.py   森の地面。`build_layers()` で base(後景)/fg(前景草)/vig に分割
+  leaves.py       落ち葉レイヤー（紅葉/カエデ/イチョウ・バイバイ区間・時刻の決定論的関数）
   placard.py      木製プラカード + 日本語テキスト（自動フィット）
-  render.py       フレーム合成・並列レンダリング・動画化
+  render.py       フレーム合成・並列レンダリング・動画化（`--direct` で PNG 経由せず直接ストリーム）
 tools/
   contact_sheet.py  キーフレームのコンタクトシート作成
   check_alpha.py    透過が抜けていないかの簡易チェック（out/check_alpha.png 生成）
@@ -109,8 +121,23 @@ preview.html        ブラウザでループ再生・透過プレビュー```
 ### 主な調整ポイント（`endcard/config.py`）
 
 - `CHARACTERS` … `x, y`（足元位置）/ `height`（大きさ）/ `delay`（動作のずれ）/ `placard`（文字）
-- `T_IDLE_END` `ROLL_TIME` `SETTLE_TIME` `RAISE_TIME` … タイミング
+- `T_IDLE_END` `ROLL_TIME` `SETTLE_TIME` `RAISE_TIME` … タイミング（イントロ後に続く）
+- **イントロ／ヘッドバンギング**（`config.py`）
+  - `BPM` `BEATS_PER_MEASURE` `BANG_MEASURES` … テンポと小節数（既定 120 / 4 / 2 → 4 秒）
+  - `BANG_PATTERN` … 拍ごとの首の向き `-1=左 / +1=右`（既定 `左・左・右・右`×2）
+  - `BANG_ACCENT` … 小節内の拍位置に対する強弱（頭が最も強い定番グルーヴ）
+  - `BANG_SHEAR` … 最大せん断量（足元支点で上部が横へズレる＝ペーパーマリオ風リーン）
+  - `BANG_SQUASH` … インパクト時の縦縮み（面積保存で `sq_x = 1/sq_y` の分だけ横へ膨らむ）
+  - `BANG_LOOK` `BANG_BLINK` `BANG_BOUNCE` … 顔の向き／目の細め／バウンドの強さ
+  - `CHARACTERS[].bang_gain` … キャラ別の振りの強さ（個性的なノリにする）
 - `WAVE_HZ` … プラカード提示中の左手バイバイの周波数（既定 2.0）。位相は全キャラ共通の時刻基準なので 3 匹揃って揺れる
+- **落ち葉：紅葉・カエデ・イチョウ**（バイバイ区間）
+  - `LEAF_START` … 落ち始める時刻（既定 5.8s。回転の終り頃から）
+  - `LEAF_COUNT` … 葉の数（既定 60。増やすと「もっと多め」に）
+  - 葉の大きさ・色は `endcard/leaves.py` の `_params()`（既定サイズは前作の約 2 倍）
+  - `LEAF_FADE_IN` / `LEAF_FADE_OUT` … 出現・消滅のフェード秒数
+  - 形状は `endcard/leaves.py` の `SHAPES = ("momiji","kaede","icho")`（もみじの多裂 / 楓の掌状5裂 / 銀杏の扇形）。色は `LEAF_PALETTE`（イチョウは黄金色系 `_ICHO_COLORS` に寄せる）。落下速度・横揺れ・めくれ・回転は葉番号から決定論的に生成
+  - **重なり順**: 動画は `render.render_rgb()` で「後景 → 落ち葉 → 前景草 → キャラ/プラカード → ヴィネット」の順に合成。落ち葉は動物・前景の草・プラカードの**後ろ**を通過する
 - `CHARACTERS[].placard_post` … 支柱の長さ。板の高さをキャラ間でずらして重なりを防ぐ
 - `WIDTH HEIGHT FPS DURATION` … 出力仕様
 - `SS` … スーパーサンプリング倍度（2 のままが推奨）

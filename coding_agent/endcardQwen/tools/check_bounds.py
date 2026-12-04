@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from endcard import config, render  # noqa: E402
 
 render.init_globals()
-for t in (3.6, 5.0):
+for t in (config.INTRO_DUR + 3.6, config.INTRO_DUR + 5.0):
     img = render.render_frame(t)
     bbox = img.getbbox()
     print(f"t={t}: 全体 bbox={bbox}  (frame {config.WIDTH}x{config.HEIGHT})")

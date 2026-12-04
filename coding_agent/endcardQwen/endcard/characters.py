@@ -50,6 +50,29 @@ def sprite_size(height: float, scale: int = config.SS) -> int:
     return int(round(height * SPRITE_RATIO * scale))
 
 
+def apply_shear(img: Image.Image, shear: float, foot_y: float) -> Image.Image:
+    """足元(`foot_y`)を支点に、上部を横へせん断する（ペーパーマリオ風リーン）.
+
+    shear > 0 で上部が画面右へ倒れる。足元の行は動かさないのでキャラは地面に
+    接地したまま。上下に倒れ込む分だけ左右に余白を足して拡大出力する。
+    面積保存（sq_x*sq_y=1）と併用すると「縦に縮むと横に伸びる」変形になる。
+    """
+    if abs(shear) < 1e-3:
+        return img
+    w, h = img.size
+    top_shift = abs(shear) * abs(foot_y)            # 最上部(y=0)の横移動量
+    bot_shift = abs(shear) * abs(h - foot_y)        # 最下部の横移動量
+    pad = int(math.ceil(max(top_shift, bot_shift))) + 2
+    out_w = w + 2 * pad
+    # 出力→入力の Affine: x_in = a*x_out + b*y_out + c（y は不変）
+    #   x_new = x_orig + pad + shear*(foot_y - y)  の逆写像
+    a, b, c = 1.0, shear, -pad - shear * foot_y
+    d, e, f = 0.0, 1.0, 0.0
+    return img.transform((out_w, h), Image.AFFINE, (a, b, c, d, e, f),
+                         resample=Image.BILINEAR)
+
+
+
 def _lerp(a: float, b: float, t: float) -> float:
     return a + (b - a) * t
 

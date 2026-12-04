@@ -143,8 +143,8 @@ def _clump(d, cx: float, cy: float, r: float, rng: random.Random) -> None:
     d.ellipse([cx - r * 0.66, cy - r * 0.72, cx + r * 0.10, cy - r * 0.26], fill=light + (255,))
 
 
-def _clumps(layer: Image.Image) -> None:
-    """画面下に重なる丸い草の株（動物の約 2 倍サイズ）."""
+def _clumps() -> Image.Image:
+    """前景の丸い草の株を独立 RGBA レイヤー（1x）で返す（動物より手前）."""
     s, d = _layer()
     rng = random.Random(2024)
     # 奥の株（小さめ・低め）
@@ -154,7 +154,7 @@ def _clumps(layer: Image.Image) -> None:
     for cx, cy, r in [(120, 1152, 300), (545, 1186, 286), (980, 1108, 302),
                       (1405, 1178, 292), (1830, 1146, 300)]:
         _clump(d, cx, cy, r, rng)
-    drawing.paste(layer, s)
+    return drawing.downscale(s)
 
 
 def _ground(layer: Image.Image) -> None:
@@ -234,7 +234,8 @@ def _flowers_and_stones(layer: Image.Image) -> None:
     drawing.paste(layer, s)
 
 
-def _vignette(layer: Image.Image) -> None:
+def _vignette() -> Image.Image:
+    """画面端を暗くする RGBA レイヤー（1x）を返す（最前面）."""
     y, x = np.mgrid[0:H, 0:W].astype(float)
     cx, cy = W / 2, H * 0.5
     r = np.sqrt(((x - cx) / (W * 0.74)) ** 2 + ((y - cy) / (H * 0.80)) ** 2)
@@ -243,11 +244,11 @@ def _vignette(layer: Image.Image) -> None:
     arr[..., :3] = (24, 38, 28)
     arr[..., 3] = mask.astype(np.uint8)
     vig = Image.fromarray(arr, "RGBA").resize((W * S, H * S), Image.BICUBIC)
-    drawing.paste(layer, vig)
+    return drawing.downscale(vig)
 
 
-def build() -> Image.Image:
-    """背景を 1 枚返す（RGB, 1x）."""
+def build_layers() -> dict:
+    """合成用レイヤーを返す: base(後景 RGB) / fg(前景草 RGBA) / vig(RGBA)."""
     base, _ = _layer()
     base.paste(_gradient(), (0, 0))
     _trunks(base)
@@ -255,6 +256,19 @@ def build() -> Image.Image:
     _light_shafts(base)
     _ground(base)
     _flowers_and_stones(base)
-    _clumps(base)
-    _vignette(base)
-    return drawing.downscale(base).convert("RGB")
+    return {"base": drawing.downscale(base).convert("RGB"),
+            "fg": _clumps(),
+            "vig": _vignette()}
+
+
+def compose_full(layers: dict) -> Image.Image:
+    """後景 + 前景草 + ヴィネットを合成した 1 枚の背景（RGB）."""
+    img = layers["base"].convert("RGBA")
+    img.alpha_composite(layers["fg"])
+    img.alpha_composite(layers["vig"])
+    return img.convert("RGB")
+
+
+def build() -> Image.Image:
+    """背景を 1 枚返す（RGB, 1x）."""
+    return compose_full(build_layers())

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from . import background, characters, config, drawing, placard, timeline
+from . import background, characters, config, drawing, leaves, placard, timeline
 
 _G: dict = {}
 
@@ -27,7 +27,9 @@ _G: dict = {}
 def init_globals() -> None:
     if _G.get("ready"):
         return
-    _G["bg"] = background.build()
+    layers = background.build_layers()
+    _G["layers"] = layers
+    _G["bg"] = background.compose_full(layers)
     _G["phases"] = {c.name: timeline.Phase(c.delay) for c in config.CHARACTERS}
     _G["placards"] = {c.name: _to_1x(placard.build(c.placard, c.placard_post))
                       for c in config.CHARACTERS}
@@ -57,6 +59,10 @@ def _character_sprite(spec, st) -> Image.Image:
         w = max(1, int(sprite.width * st["scale"]))
         h = max(1, int(sprite.height * st["scale"]))
         sprite = sprite.resize((w, h), Image.LANCZOS)
+    shear = st.get("shear", 0.0)
+    if abs(shear) > 1e-3:
+        foot_y = sprite.height / 2.0 + spec.height * characters.PIVOT_RATIO * st["scale"]
+        sprite = characters.apply_shear(sprite, shear, foot_y)
     if abs(st["angle"]) > 0.05:
         sprite = sprite.rotate(st["angle"], resample=Image.BICUBIC, expand=False)
     return sprite
@@ -114,16 +120,10 @@ def _draw_placard(frame: Image.Image, spec, st, t: float) -> None:
     frame.paste(spr, (int(round(px - pivot_x)), int(round(py - pivot_y))), spr)
 
 
-def render_frame(t: float, with_alpha: bool = True) -> Image.Image:
-    """時刻 t の 1 フレームを返す.
-
-   既定は背景なし RGBA（透過素材用）。`with_alpha=False` で背景合成済み RGB。
-    """
+def _actors(t: float) -> Image.Image:
+    """影＋キャラ＋プラカードの透過 RGBA（キャラ手前の要素は含まない）."""
     init_globals()
-    if with_alpha:
-        frame = Image.new("RGBA", (config.WIDTH, config.HEIGHT), (0, 0, 0, 0))
-    else:
-        frame = _G["bg"].convert("RGBA")
+    frame = Image.new("RGBA", (config.WIDTH, config.HEIGHT), (0, 0, 0, 0))
     for spec in config.CHARACTERS:
         st = timeline.state(spec, _G["phases"][spec.name], t)
         _draw_shadow(frame, spec, st)
@@ -133,9 +133,29 @@ def render_frame(t: float, with_alpha: bool = True) -> Image.Image:
         pivot_y = spec.height * characters.PIVOT_RATIO * st["scale"]
         drawing.paste_offset(frame, spr, spec.x + st["dx"], spec.y + st["dy"] - pivot_y)
         _draw_placard(frame, spec, st, t)
-    if with_alpha:
-        return frame
-    return frame.convert("RGB")
+    return frame
+
+
+def render_rgb(t: float) -> Image.Image:
+    """動画用の合成: 後景 → 落ち葉 → 前景草 → キャラ/プラカード → ヴィネット.
+
+    落ち葉は動物・前景の草・プラカードの**後ろ**に回る。
+    """
+    init_globals()
+    L = _G["layers"]
+    img = L["base"].convert("RGBA")
+    leaves.draw(img, t)
+    img.alpha_composite(L["fg"])
+    img.alpha_composite(_actors(t))
+    img.alpha_composite(L["vig"])
+    return img.convert("RGB")
+
+
+def render_frame(t: float, with_alpha: bool = True) -> Image.Image:
+    """既定は透過 RGBA（影/キャラ/プラカード）。`with_alpha=False` は合成済み RGB."""
+    if not with_alpha:
+        return render_rgb(t)
+    return _actors(t)
 
 
 def over_bg(img: Image.Image) -> Image.Image:
@@ -244,6 +264,80 @@ def encode_hq(frames: list[Path], out: Path, fps: int, loops: int = 2,
           f"  ({out.stat().st_size / 1e6:.2f} MB)")
 
 
+def _worker_frame_rgb(args):
+    """1 フレームを合成（正しい重ね順）して RGB バイト列で返す（PNG にしない）."""
+    i, fps = args
+    t = i / fps
+    return render_rgb(t).tobytes()
+
+
+def _gif_thumb(data: bytes, width: int = 640) -> Image.Image:
+    img = Image.frombytes("RGB", (config.WIDTH, config.HEIGHT), data)
+    return img.resize((width, int(width * config.HEIGHT / config.WIDTH)), Image.LANCZOS)
+
+
+def encode_direct(out: Path, fps: int, duration: float, jobs: int,
+                  codec: str = "libsvtav1", crf: int = 34, preset: str = "6",
+                  loops: int = 1, gif_out: Path | None = None) -> None:
+    """PNG を経由せず、フレームをメモリ上で合成してエンコーダへ直接送出する（高速）.
+
+    描画は ProcessPoolExecutor で並列化しつつ、フレーム番号順にストリームする。
+    エンコード（FFmpeg）と並列描画がパイプラインで重なるため、連番 PNG を
+    書き戻して再エンコードする従来法より速い。GIF も同じ描画結果から作る。
+    """
+    import imageio_ffmpeg
+    from concurrent.futures import ProcessPoolExecutor
+
+    size = (config.WIDTH, config.HEIGHT)
+    params = ["-crf", str(crf), "-preset", str(preset), "-movflags", "+faststart"]
+    if codec == "libx265":
+        params += ["-tag:v", "hvc1"]
+    writer = imageio_ffmpeg.write_frames(
+        str(out), size=size, fps=fps, codec=codec,
+        pix_fmt_in="rgb24", pix_fmt_out="yuv420p",
+        macro_block_size=2, output_params=params)
+    writer.send(None)
+
+    n = int(round(duration * fps))
+    loops = max(1, loops)
+    jobs = max(1, min(jobs, os.cpu_count() or 1))
+    batch = max(jobs * 4, 16)
+    gif_frames: list[Image.Image] = []
+    gstep = max(1, round(fps / 15)) if gif_out else None
+
+    def _gif(i: int, data: bytes) -> None:
+        if gif_out is not None and i % gstep == 0:
+            gif_frames.append(_gif_thumb(data))
+
+    if jobs == 1:
+        init_globals()
+        for lp in range(loops):
+            for i in range(n):
+                data = _worker_frame_rgb((i, fps))
+                writer.send(data)
+                if lp == 0:
+                    _gif(i, data)
+    else:
+        tasks = [(i, fps) for i in range(n)]
+        with ProcessPoolExecutor(max_workers=jobs, initializer=_worker_init) as ex:
+            for lp in range(loops):
+                for s in range(0, n, batch):
+                    chunk = tasks[s:s + batch]
+                    idxs = [c[0] for c in chunk]
+                    for i, data in zip(idxs, ex.map(_worker_frame_rgb, chunk, chunksize=2)):
+                        writer.send(data)
+                        if lp == 0:
+                            _gif(i, data)
+    writer.close()
+    total = n * loops
+    print(f"  -> {out}  {total} フレーム / {total / fps:.1f}s / {codec}"
+          f" crf={crf} preset={preset}  ({out.stat().st_size / 1e6:.2f} MB)")
+    if gif_frames:
+        gif_frames[0].save(gif_out, save_all=True, append_images=gif_frames[1:],
+                           duration=int(1000 / (fps / gstep)), loop=0, optimize=True)
+        print(f"  -> {gif_out} ({gif_out.stat().st_size / 1e6:.1f} MB)")
+
+
 def _run_ffmpeg(cmd: list[str]) -> None:
     import subprocess
 
@@ -323,7 +417,7 @@ def export_assets(out_dir: Path) -> None:
 def dump_stills(out_dir: Path, times: list[float]) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     for t in times:
-        img = over_bg(render_frame(t))
+        img = render_rgb(t)
         path = out_dir / f"t{t:04.2f}.png"
         img.save(path)
         print(f"  -> {path}")
@@ -350,6 +444,8 @@ def main() -> None:
                     help="--hq の preset（x265: slow 等 / SVT-AV1: 0〜13）")
     ap.add_argument("--export", action="store_true", help="レイヤー素材を書き出し")
     ap.add_argument("--no-video", action="store_true")
+    ap.add_argument("--direct", action="store_true",
+                    help="PNG 経由でなくメモリから動画へ直接エンコード（高速）")
     ap.add_argument("--skip-frames", action="store_true", help="既存の連番 PNG を再エンコードのみ")
     args = ap.parse_args()
 
@@ -362,7 +458,22 @@ def main() -> None:
 
     if args.stills:
         print("キーフレーム出力:")
-        dump_stills(out_dir / "stills", [0.20, 0.90, 1.40, 2.00, 2.45, 2.80, 3.30, 5.00])
+        intro = [round(0.08 + i * config.BEAT, 2) for i in range(len(config.BANG_PATTERN))]
+        body = [config.INTRO_DUR + 0.12, config.INTRO_DUR + 0.45,
+                config.INTRO_DUR + 1.15, config.INTRO_DUR + 2.80, config.INTRO_DUR + 5.00]
+        dump_stills(out_dir / "stills", intro + body)
+        return
+
+    if args.direct:
+        codec = args.codec or "libsvtav1"
+        tag = ("av1" if "av1" in codec else "h265" if "265" in codec
+               else "h264" if "264" in codec else codec)
+        suffix = f"_x{args.loops}" if args.loops > 1 else ""
+        gif = out_dir / "preview.gif" if args.gif else None
+        print(f"直接レンダリング ({args.duration}s @{args.fps}fps / {codec} / jobs={args.jobs}):")
+        encode_direct(out_dir / f"endcard_1080p{suffix}_{tag}.mp4",
+                      args.fps, args.duration, args.jobs, codec,
+                      args.crf, args.preset, args.loops, gif)
         return
 
     if args.skip_frames:

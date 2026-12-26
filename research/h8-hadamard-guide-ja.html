@@ -1,0 +1,1873 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>H8/H8R入門 — アダマール回転で int8 GEMM はなぜ速くなるのか（図解）</title>
+<style>
+  :root{
+    --bg:#14161a; --pan:#1d2026; --pan2:#171a20; --line:#2c313a; --fg:#e8eaed; --mut:#9aa0a6;
+    --a:#f0776f; --b:#69c9a0; --c:#6ea8fe; --d:#e3b341; --p:#b9a3f0;
+  }
+  *{box-sizing:border-box}
+  html{background:var(--bg)}
+  body{
+    margin:0; padding:36px 20px 90px; background:var(--bg); color:var(--fg);
+    font:15px/1.85 ui-sans-serif,system-ui,"Segoe UI","Hiragino Sans","Yu Gothic",Meiryo,sans-serif;
+  }
+  main{max-width:1080px;margin:0 auto}
+  h1{font-size:27px;margin:0 0 6px;letter-spacing:.01em;line-height:1.4}
+  h2{font-size:20px;margin:52px 0 10px;padding-top:22px;border-top:1px solid var(--line)}
+  h2 .n{color:var(--c);font-variant-numeric:tabular-nums;margin-right:10px}
+  h3{font-size:15.5px;margin:26px 0 6px;color:var(--d);font-weight:700}
+  p.lead{color:var(--mut);font-size:14px;margin:0 0 8px}
+  p{margin:8px 0}
+  ul,ol{margin:6px 0 10px;padding-left:24px}
+  li{margin:4px 0}
+  code{background:#22262e;padding:1px 5px;border-radius:4px;
+       font-family:"Cascadia Mono",Consolas,monospace;font-size:13px;overflow-wrap:anywhere}
+  .mono{font-family:"Cascadia Mono",Consolas,monospace}
+  .pan{background:var(--pan);border:1px solid var(--line);border-radius:10px;padding:18px;margin:16px 0}
+  .cap{color:var(--mut);font-size:13px;margin-top:8px;line-height:1.7}
+  .figno{font-size:12px;font-weight:700;letter-spacing:.07em;color:var(--d);margin:0 0 10px}
+  .figno span{color:var(--mut);font-weight:400;letter-spacing:.01em;font-size:13px;margin-left:6px}
+  .eq{text-align:center;font-size:18px;margin:16px 0;
+      font-family:"Cascadia Mono",Consolas,monospace;line-height:1.7}
+  .eq sub{font-size:.72em}
+  .eq small{color:var(--mut);font-family:inherit}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;margin:12px 0}
+  th,td{border-bottom:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
+  th{color:var(--mut);font-weight:600}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+  .kA{color:var(--a)} .kB{color:var(--b)} .kC{color:var(--c)} .kD{color:var(--d)} .kP{color:var(--p)}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
+  .chip{font-size:12px;color:var(--mut);background:#1b1f27;border:1px solid var(--line);
+        border-radius:20px;padding:3px 12px}
+  .tldr{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:18px 0}
+  .tc{background:var(--pan);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+  .tc .tn{font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-weight:700;
+          color:var(--c);margin-bottom:4px}
+  .tc h4{margin:0 0 6px;font-size:15px}
+  .tc p{margin:0;font-size:13px;color:var(--mut);line-height:1.7}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:stretch}
+  .grid2>*{min-width:0}
+  @media (max-width:820px){
+    .grid2{grid-template-columns:1fr}
+    .tldr{grid-template-columns:1fr}
+    body{padding:22px 10px 60px}
+    table{font-size:12.5px}
+    th,td{padding:6px 6px}
+  }
+  .note{border-left:3px solid var(--c);background:#151b24;padding:10px 14px;margin:14px 0;
+        border-radius:0 8px 8px 0;font-size:14px}
+  .warn{border-left:3px solid var(--d);background:#211d15;padding:10px 14px;margin:14px 0;
+        border-radius:0 8px 8px 0;font-size:14px}
+  .ok{border-left:3px solid var(--b);background:#151f1b;padding:10px 14px;margin:14px 0;
+      border-radius:0 8px 8px 0;font-size:14px}
+  .tag{display:inline-block;font-size:11px;padding:1px 8px;border-radius:4px;
+       border:1px solid var(--line);color:var(--mut);background:#191d24;margin-right:4px}
+  .tag.int{color:var(--b);border-color:#2f6a52;background:#14201b}
+  .tag.flt{color:var(--d);border-color:#8a6d2f;background:#211c12}
+  .tag.rot{color:var(--c);border-color:#2b4f7a;background:#141d2a}
+  .tag.warn2{color:var(--a);border-color:#7a3b38;background:#241716}
+
+  /* ---- flow ---- */
+  .flow{display:flex;align-items:stretch;gap:6px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}
+  .flow .st{flex:1 1 0;min-width:118px;background:var(--pan2);border:1px solid var(--line);
+            border-radius:8px;padding:10px 10px;text-align:center}
+  .flow .st .t{font-size:12px;color:var(--mut);letter-spacing:.04em}
+  .flow .st .v{font-size:14px;font-weight:700;margin-top:2px}
+  .flow .st .s{font-size:11px;color:var(--mut);line-height:1.5;margin-top:2px}
+  .flow .ar{flex:0 0 20px;display:flex;align-items:center;justify-content:center;
+             color:var(--mut);font-size:18px}
+  .flow .st.rot{border-color:#2b4f7a;background:#141d2a}
+  .flow .st.q{border-color:#2f6a52;background:#14201b}
+  .flow .st.sc{border-color:#8a6d2f;background:#211c12}
+
+  /* ---- 16 slice bars ---- */
+  .slicewrap{position:relative;margin:8px 0 2px}
+  .bars16{display:grid;grid-template-columns:repeat(16,1fr);gap:4px;height:150px;
+          align-items:end;position:relative;padding-top:6px}
+  .bars16 .col{height:100%;display:flex;flex-direction:column;justify-content:flex-end;
+               align-items:center;position:relative}
+  .bars16 .bar{width:74%;border-radius:2px 2px 0 0;min-height:1px}
+  .bars16 .bar.pos{background:linear-gradient(180deg,#6ea8fe,#3f77c9)}
+  .bars16 .bar.neg{background:linear-gradient(180deg,#f0a06f,#c9703f)}
+  .bars16 .lab{font-size:9.5px;color:var(--mut);margin-top:3px;line-height:1.3;
+               font-family:"Cascadia Mono",Consolas,monospace;white-space:nowrap}
+  .thresh{position:absolute;left:0;right:0;border-top:1px dashed var(--d);pointer-events:none}
+  .thresh span{position:absolute;right:0;top:-18px;font-size:11px;color:var(--d);background:var(--pan);
+               padding:0 4px}
+  .scalebracket{margin-top:10px;border:1px solid #8a6d2f;border-radius:6px;background:#211c12;
+                padding:6px 10px;font-size:12.5px;color:var(--d);text-align:center}
+
+  /* ---- bit ladder ---- */
+  .bitrow{display:grid;grid-template-columns:70px 130px 110px 1fr;gap:10px;align-items:center;
+          padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
+  .bitrow .r{font-variant-numeric:tabular-nums}
+  .bitbar{height:16px;border-radius:3px;overflow:hidden;display:flex;background:#10141a;
+          border:1px solid var(--line)}
+  .bitbar .kept{background:var(--b)}
+  .bitbar .lost{background:repeating-linear-gradient(135deg,#5a2d2a 0 4px,#3a1f1d 4px 8px)}
+  .keyrow .r{color:var(--a);font-weight:700}
+
+  /* ---- H matrix ---- */
+  .hwrap{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+  .hmat{border-collapse:separate;border-spacing:3px;width:auto;margin:0}
+  .hmat td{width:46px;height:42px;text-align:center;border-radius:6px;border:1px solid var(--line);
+           font-family:"Cascadia Mono",Consolas,monospace;font-size:15px;font-weight:700;padding:0}
+  .hmat td.pos{background:#16261f;color:var(--b);border-color:#2f6a52}
+  .hmat td.neg{background:#2a1917;color:var(--a);border-color:#7a3b38}
+  .hmat th{text-align:center;color:var(--mut);font-size:11px;padding:2px;border:none;width:28px}
+  .hmat .ri{color:var(--mut);font-size:11px;font-weight:400;text-align:center;border:none;width:28px;height:auto}
+
+  /* ---- stage table ---- */
+  .stg{width:100%;border-collapse:separate;border-spacing:0 5px;margin:8px 0}
+  .stg td{border:none;padding:8px 10px;background:var(--pan2)}
+  .stg td:first-child{border-radius:7px 0 0 7px;color:var(--mut);font-size:12px;width:150px}
+  .stg td:last-child{border-radius:0 7px 7px 0}
+  .stg .vec{font-family:"Cascadia Mono",Consolas,monospace;font-size:14px;letter-spacing:.02em}
+  .stg .op{display:inline-block;font-size:11px;color:var(--b);border:1px solid #2f6a52;
+           background:#14201b;border-radius:4px;padding:0 6px;margin-right:7px}
+  .stg .op.minus{color:var(--a);border-color:#7a3b38;background:#241716}
+
+  /* ---- pair grouping (butterfly) ---- */
+  .groups{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+  .grow{display:flex;align-items:center;gap:10px}
+  .grow .gl{flex:0 0 96px;font-size:12px;color:var(--mut);text-align:right}
+  .grow .cells{display:flex;gap:2px;flex:1;min-width:0}
+  .grow .cell{flex:1 1 0;height:26px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px;
+              font-size:10px;color:var(--mut);display:flex;align-items:center;justify-content:center}
+  .grow .grp{display:flex;gap:2px;padding:2px;border-radius:5px;flex:1 1 0;min-width:0}
+  .grow.s1 .grp{border:1px solid var(--c);background:rgba(110,168,254,.07)}
+  .grow.s2 .grp{border:1px solid var(--b);background:rgba(105,201,160,.07)}
+  .grow.s3 .grp{border:1px solid var(--d);background:rgba(227,179,65,.08)}
+  .grow .grp .cell{background:#14181f;border-color:var(--line)}
+
+  /* ---- 4 bars ---- */
+  .bars4{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;align-items:end;height:120px;
+         padding-top:4px}
+  .bars4 .col{height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center}
+  .bars4 .bar{width:58%;border-radius:3px 3px 0 0}
+  .bars4 .bar.pre{background:linear-gradient(180deg,#6ea8fe,#3f77c9)}
+  .bars4 .bar.post{background:linear-gradient(180deg,#69c9a0,#3d8f70)}
+  .bars4 .lab{font-size:11px;color:var(--mut);margin-top:3px;font-family:"Cascadia Mono",Consolas,monospace}
+  .statline{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .stat{font-size:12px;color:var(--mut);background:#14181f;border:1px solid var(--line);
+        border-radius:6px;padding:4px 9px}
+  .stat b{color:var(--fg);font-variant-numeric:tabular-nums}
+
+  /* ---- demo ---- */
+  .demo input[type=range]{width:100%;accent-color:var(--c);margin:6px 0 2px}
+  .demowrap{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media (max-width:820px){.demowrap{grid-template-columns:1fr}}
+  .dcol{background:var(--pan2);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+  .dcol h4{margin:0 0 2px;font-size:13px;color:var(--mut);font-weight:600}
+  .dcol .big{font-size:12px;color:var(--mut);display:flex;justify-content:space-between;gap:10px}
+  .dcol .big b{color:var(--fg);font-family:"Cascadia Mono",Consolas,monospace;font-size:12px}
+  .dsvg{width:100%;height:auto;display:block;margin-top:4px}
+  .metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+  @media (max-width:620px){.metrics{grid-template-columns:1fr}}
+  .metric{background:#14181f;border:1px solid var(--line);border-radius:7px;padding:8px 10px}
+  .metric .mt{font-size:11px;color:var(--mut);line-height:1.4}
+  .metric .mv{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:2px}
+  .metric.good{border-color:#2f6a52}
+  .metric.good .mv{color:var(--b)}
+
+  /* ---- timeline ---- */
+  .tl{margin:10px 0;display:flex;flex-direction:column;gap:12px}
+  .tlrow .tlt{font-size:12.5px;color:var(--mut);margin-bottom:4px}
+  .tlrow .tlt b{color:var(--fg)}
+  .tlbar{display:flex;gap:2px;height:34px;border-radius:6px;overflow:hidden;border:1px solid var(--line);
+         background:#10141a}
+  .tlbar .seg.int{background:linear-gradient(180deg,#3d8f70,#2b6a52);display:flex;align-items:center;
+                  justify-content:center;font-size:10.5px;color:#0e1a15;font-weight:700;min-width:0;
+                  overflow:hidden;white-space:nowrap}
+  .tlbar .seg.flt{background:linear-gradient(180deg,#e3b341,#a07c26);display:flex;align-items:center;
+                  justify-content:center;font-size:10px;color:#1a1408;font-weight:700;min-width:0;
+                  overflow:hidden;white-space:nowrap}
+  .tlbar .seg.rot{background:linear-gradient(180deg,#4a78b8,#2e568c);display:flex;align-items:center;
+                  justify-content:center;font-size:10.5px;color:#eaf1fb;font-weight:700;min-width:0;
+                  overflow:hidden;white-space:nowrap}
+
+  /* ---- db bars ---- */
+  .dbbar{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:12.5px}
+  .dbbar .dl{flex:0 0 190px;color:var(--mut)}
+  .dbbar .dtrack{flex:1;height:15px;background:#10141a;border:1px solid var(--line);border-radius:3px;
+                 overflow:hidden}
+  .dbbar .dfill{height:100%;background:linear-gradient(90deg,#3f77c9,#6ea8fe)}
+  .dbbar .dfill.g{background:linear-gradient(90deg,#3d8f70,#69c9a0)}
+  .dbbar .dv{flex:0 0 46px;text-align:right;font-variant-numeric:tabular-nums;font-family:"Cascadia Mono",Consolas,monospace;font-size:12px}
+
+  /* ---- storage strips ---- */
+  .strip{display:flex;align-items:stretch;gap:3px;height:34px;margin:5px 0 3px}
+  .strip .s{flex:0 0 40px;background:#2b2315;border:1px solid #8a6d2f;border-radius:4px;
+            display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--d);
+            font-weight:700}
+  .strip .q{flex:1 1 0;border:1px solid #2f6a52;border-radius:4px;
+            background:repeating-linear-gradient(90deg,
+              rgba(105,201,160,.85) 0 calc(100%/16 - 1px),
+              #10141a calc(100%/16 - 1px) calc(100%/16))}
+  .strip .q.rot{background:repeating-linear-gradient(90deg,
+              rgba(110,168,254,.85) 0 calc(100%/16 - 1px),
+              #10141a calc(100%/16 - 1px) calc(100%/16))}
+  .strip .q.one{border-color:#2b4f7a;background:linear-gradient(180deg,#2c4a72,#1b2f4a);
+                display:flex;align-items:center;justify-content:center;font-size:11px;color:#b9d2f5}
+  .striplabel{font-size:11.5px;color:var(--mut)}
+  .dim{opacity:.55}
+</style>
+</head>
+<body>
+<main>
+
+<h1>H8/H8R入門 — アダマール回転で int8 GEMM はなぜ速くなるのか</h1>
+<p class="lead"><code>h8-hadamard-summary-ja.md</code> の内容を、図と4×4の具体例でやさしく図解したページです。
+数値（KL・dB・速度など）は要約メモ・原文 <code>h8-hadamard-figures.html</code> からの引用で、
+4×4の計算例・64要素のデモはこのページ用に用意したものです。</p>
+<div class="chips">
+  <span class="chip">キーワード: int8量子化 / GEMM / Hadamard回転 / スケール共有</span>
+  <span class="chip">図・デモはすべてこのファイル1つで完結</span>
+  <span class="chip">目安: 上から順に読むと4×4の例まで到達します</span>
+</div>
+
+<div class="tldr">
+  <div class="tc">
+    <div class="tn">Problem</div>
+    <h4>int8は「スケール共有」が代償</h4>
+    <p>16〜32個で1つの小数スケールを共有するので、小さい値のビットが減る。
+      さらにGEMMでは16〜32個ごとに float 補正が必要になる。</p>
+  </div>
+  <div class="tc">
+    <div class="tn">Trick</div>
+    <h4>Hadamard回転で大きさを均一にする</h4>
+    <p>±1だけの直交変換で値を混ぜる。スパイクがブロック全体に配られて、値のばらつきが小さくなる。
+      内積は数学的に変わらない（変わるのは丸め誤差だけ）。</p>
+  </div>
+  <div class="tc">
+    <div class="tn">Result</div>
+    <h4>K全体で1スケールにできる</h4>
+    <p>int32の整数和をK全体で1回にまとめ、最後に float を1回掛けるだけ。
+      DPASを連続発行できて速くなり、ビットもフルに使えて精度も上がる。</p>
+  </div>
+</div>
+
+<div class="pan">
+  <div class="figno">先に全体像 <span>1回のGEMMで、どの型の値がどの順に計算されるか（H8Rと、改良前のW8 / Q8_0の比較）</span></div>
+  <p style="margin-top:0"><b>結論：</b>int8になるのは<b>GEMMに入る前のAとWの入力だけ</b>です。
+  A×Wの結果は<b>int32</b>で、<b>int8に丸め直すことはしません</b>。最後にスケールを掛けて<b>float32（f32）</b>の出力になります。
+  この流れはH8Rも改良前のW8 / Q8_0も同じで、<b>違うのは②③の回転とスケールの粒度、そして⑤のスケール補正の回数</b>です。</p>
+  <table>
+    <tr><th>順番</th><th>H8R（回転あり・既定）の処理</th><th>改良前の W8 / Q8_0（回転なし）の処理</th><th>データ型（H8Rの場合）</th><th>違う点・丸め</th></tr>
+    <tr><td>①</td><td>GGUFの重み：<code>ŵ = q × scale</code> で復元</td><td>同じく <code>ŵ = q × scale</code> で復元。<br>Q8_0は元からint8＋32値スケール。W8は4〜6bitコードを16/32値スケール付きのint8へ再量子化する</td><td>q: int8/4〜6bitコード、scale: f16/f32 → <b>float</b></td><td>同じ（GGUF作成時の量子化誤差がここに固定されている）</td></tr>
+    <tr><td>②</td><td>重みをVRAMへ：floatをhbブロックでHadamard回転（加減算）→ amax → <code>qW = round(ŵ'/step)</code>。<br>スケールは<b>列ごとにK全体で1つ</b></td><td><b>回転なし。</b>重みを<b>16〜32値のスライスごと</b>に量子化：スライスごとの amax → <code>qW = round(ŵ/step)</code>。<br>スケールは<b>スライスごと</b>（K/16〜K/32個。W8はminも持つ）</td><td>回転中: float → <b>qW: int8</b>、列スケール <code>sW</code>: f32（N個）</td><td><b>H8Rは回転＋列ごと1スケール、W8 / Q8_0は回転なし＋16〜32値ごとスケール。</b><br>どちらもここでint8に丸める（int8再量子化）</td></tr>
+    <tr><td>③</td><td>活性をトークンごとに：floatを回転 → amax → <code>qA = round(x'/step)</code>。<br>スケールは<b>トークンごとにK全体で1つ</b></td><td><b>回転なし。</b>活性を<b>16〜32値のスライスごと</b>に量子化：スライスごとの amax → <code>qA = round(x/step)</code>。<br>スケールは<b>スライスごと</b>（K/16〜K/32個）</td><td>回転中: float → <b>qA: int8</b>、トークンスケール <code>sA</code>: f32（M個）</td><td><b>H8Rは回転＋トークンごと1スケール、W8 / Q8_0は回転なし＋スライスごとスケール。</b><br>どちらもここでint8に丸める（int8量子化）</td></tr>
+    <tr><td>④</td><td>GEMM本体：<code>D = qA × qW</code> をDPASでK方向に累積</td><td>同じく <code>D = qA × qW</code> をDPASで累積。ただし<b>32値のスライスごとに区切って部分和</b>を取る（16値スケールはDPASを2回に分割）</td><td>入力: <b>int8</b>（A: M×K、W: N×K）→ 出力 <code>D</code>: <b>int32</b>（H8RはM×N個の最終和、W8はM×N×(K/32)個の部分和）</td><td><b>DPASの回数は同じ</b>（32値スケールの場合）。違いは整数和をK全体で1つにまとめるか、スライスごとに区切るか。<br>どちらもint8に戻さない</td></tr>
+    <tr><td>⑤</td><td><b>各GEMMのエピローグ</b>：<code>out = sA × sW × D</code>（+bias）。<b>層ごと・線形層ごとに1回</b>行う（40層の最後に1回ではない）</td><td><b>各GEMMのエピローグ</b>：<b>スライスごとに</b> <code>out += sA_s × sW_s × D_s</code> をfloatで繰り返す（K/32回。16値スケールならK/16回）。<br>K=4096なら1出力あたり<b>128回</b>のfloat補正</td><td>D: int32 → <b>float32へ変換</b> → 出力 <b>float32（f32）</b></td><td><b>H8Rは最後に1回のスケール乗算、W8 / Q8_0はK/32回のスケール乗算＋加算</b>（K=4096で128倍）。<br>どちらも最終出力はf32で、int8への丸め直しはない</td></tr>
+  </table>
+  <div class="cap">回転が入るのは②③だけで、④のint8 DPASと⑤のf32出力は共通です。
+  H8RとW8 / Q8_0の違いは、<b>回転の有無</b>と<b>スケールの粒度（K全体で1つ vs 16〜32値ごと）</b>、そしてそれに伴う<b>エピローグのスケール補正回数（1回 vs K/32回）</b>に集約されます。</div>
+  <p style="margin-bottom:4px"><b>②③の <code>amax</code> と <code>step</code> の意味</b>（ここが初出なので先に定義します）：</p>
+  <div class="eq" style="font-size:15px">amax = max|ŵ'| &nbsp;、&nbsp; step = amax / 127 &nbsp;、&nbsp; qW = round(ŵ' / step) &nbsp;、&nbsp; ŵ' ≈ qW × step</div>
+  <ul style="margin-bottom:6px">
+    <li><b><code>amax</code></b>：量子化グループ内の<b>絶対値の最大</b> <code>max|x|</code>（回転後の値で測る）。int8の符号付き範囲は −127〜+127 なので、その端に合わせて <code>±127</code> に割り当てます（範囲外へのクリップは起きない）。単位は重み・活性と同じです。全要素が0なら <code>amax = 0</code> となり、そのままでは <code>step = 0</code> になるため実装ではガードします。</li>
+    <li><b><code>step</code></b>：<b>int8の1目盛りの幅（量子化ステップ）</b> <code>= amax / 127</code>。127で割るのは −127〜+127 の127段階に割り当てるためです。丸め誤差は最大 <code>step/2</code>、二乗平均で <code>step²/12</code> 程度。復元は <code>ŵ' ≈ qW × step</code> で、VRAMに保存する列スケール <code>sW</code>（活性なら <code>sA</code>）はこの step を f32 にしたものです（実装は回転の <code>1/√hb</code> を畳み込みます）。例：<code>amax = 2.5</code> なら <code>step ≈ 0.0197</code>、<code>amax = 12</code> なら <code>step ≈ 0.0945</code>。</li>
+    <li><b>回転してから amax を測る理由：</b>回転前は外れ値1個で amax が大きくなり step が粗くなりますが、Hadamard回転でエネルギーを均一にすると同じRMSでも amax が下がり（実測で amax/RMS が 14.4 → 3.1）、<b>step が細かくなって</b>8ビットをフルに使えます。精度のものさしは <code>SNR ∝ (RMS/step)² = (127·RMS/amax)²</code> です。</li>
+    <li><b>グループの単位：</b>H8は<b>256値ごと</b>に1つの amax/step、H8Rは<b>列（重み）・トークン（活性）ごとにK全体で1つ</b>。③の <code>x'</code> と <code>qA</code> も同じ関係です。</li>
+  </ul>
+  <ul style="margin-bottom:4px">
+    <li><b>epilogue（エピローグ）とは：</b>1つのGEMMカーネルの「積和を終えた後・結果を書き出す前」の締め処理です。
+      40層全体の最後に1回ではなく、<b>各層の各線形層（QKV、O、MLPのgate/up/down、MoEのexpertなど）のGEMMごと</b>に実行されます。
+      H8Rでは「int32のDに列スケール×トークンスケールを掛けてfloatに戻す」のがエピローグです。
+      その直後に層の処理（RMSNorm、SiLU、残差加算、次のGEMM用のint8量子化など）が続きます。</li>
+    <li><b>出力の型は f32：</b>H8R GEMM（<code>gemm_x8.cl</code>・<code>gemm_xw8.cl</code>、および <code>gemm.cl</code>）のエピローグは、
+      結果の <code>C</code> を <code>__global float*</code> として書き出します（1要素4バイトの <b>float32</b>）。
+      int32 の <code>D</code> を f32 に変換し、<code>sA·sW</code> を掛けて f32 のまま書くので、<b>f16 への丸めはありません</b>。
+      f16 は GGUF のスケール値や、f16 入力の XMX GEMM（<code>gemm_x16.cl</code> の <code>half</code> 入力）など別の場所で使われますが、
+      その <code>gemm_x16</code> の出力 <code>C</code> も <code>float*</code>（f32）です。</li>
+    <li><b>Wの要素：</b><code>ŵ = q × scale</code> で合っています。ただしH8Rではそのscaleが<b>出力列ごとにK全体で1つ</b>（<code>sW[n]</code>）です。</li>
+    <li><b>Aの型：</b>DPASに入るAは<b>int8</b>（Mトークン×K）です。スケール<code>sA[m]</code>は別にf32で持ちます。</li>
+    <li><b>A×Wの結果：</b>int8ではなく<b>int32</b>です。K=4096ならK/32=128回のDPASの整数和が、出力1要素のint32になります。</li>
+    <li><b>「丸めで精度が低下」の意味：</b>②③の<b>入力側のint8量子化</b>（およびGGUF段階①）の話です。
+      ④の積和結果をint8に丸めるのではありません。Δ²/12の誤差も入力の丸めに対するものです。</li>
+    <li><b>回転なし（W8 / Q8_0）の場合：</b>④の後、32値ごとに <code>sA_s × sW_s × D_s</code> をfloatで足し込みます（上の表の右側の列）。
+      その場合も最終出力はfloatで、int8への丸めはありません。</li>
+  </ul>
+</div>
+
+<div class="pan">
+  <div class="figno">先に全体像 <span>行列とスケールのサイズ・個数（1回のGEMM = 1つの線形層、H8Rの場合）</span></div>
+  <p style="margin-top:0"><b>M</b>＝トークン数、<b>K</b>＝入力次元（隠れ次元）、<b>N</b>＝出力次元とします。
+  GEMMは <code>C[m][n] = Σ<sub>k</sub> A[m][k] · W[n][k]</code>、実装では <code>A(M×K) · W<sup>T</sup>(K×N)</code> です。</p>
+  <table>
+    <tr><th>対象</th><th>サイズ・個数</th><th>型</th><th>備考</th></tr>
+    <tr><td><b>A</b>（活性）</td><td><b>M × K</b> 個</td><td>int8</td><td>1トークンがK個のint8コード</td></tr>
+    <tr><td><b>W</b>（重み）</td><td><b>N × K</b> 個</td><td>int8</td><td>出力列N個、各列がK個のコード（DPASにはK×Nのタイルで渡す）</td></tr>
+    <tr><td><b>D</b>（A×Wの結果）</td><td><b>M × N</b> 個</td><td><b>int32</b></td><td>出力要素1つにつきint32が1個</td></tr>
+    <tr><td><b>sA</b>（トークンスケール）</td><td><b>M</b> 個</td><td>f32</td><td>トークンごとに1つ（K全体で共通）</td></tr>
+    <tr><td><b>sW</b>（列スケール）</td><td><b>N</b> 個</td><td>f32</td><td>出力列ごとに1つ（K全体で共通）</td></tr>
+    <tr><td>bias（ある場合）</td><td>N 個</td><td>float</td><td>スケール乗算の後に足す</td></tr>
+    <tr><td>出力</td><td>M × N 個</td><td><b>float32（f32）</b></td><td><code>out[m][n] = sA[m]·sW[n]·D[m][n] (+ bias[n])</code></td></tr>
+  </table>
+
+  <p style="margin-bottom:4px"><b>DPAS命令レベル（B60、16レーン、int8）</b></p>
+  <table>
+    <tr><th>対象</th><th>形・個数</th><th>型</th></tr>
+    <tr><td>Aタイル</td><td><b>8×32</b>（M=8）または <b>4×32</b>（M=4）</td><td>int8</td></tr>
+    <tr><td>Wタイル</td><td><b>32×16</b></td><td>int8</td></tr>
+    <tr><td>Dタイル</td><td><b>8×16＝128個</b>（M=8）または <b>4×16＝64個</b>（M=4）</td><td>int32</td></tr>
+    <tr><td>エピローグで使うスケール</td><td>トークン側 <b>8個</b>（M=4なら4個）＋列側 <b>16個</b></td><td>f32</td></tr>
+    <tr><td>積和数</td><td>M=8で 8×16×32 = <b>4,096 MAC</b>、M=4で 2,048 MAC</td><td>—</td></tr>
+  </table>
+  <p class="cap" style="margin-top:2px">DPASの回数は <code>(M/8) × (N/16) × (K/32)</code>（M=4なら <code>M/4</code>）。
+  K=4096なら128回のDPASの整数和が、出力1要素のint32になります。</p>
+
+  <p style="margin-bottom:4px"><b>具体例：M=512（prompt）、K=4096、N=4096</b></p>
+  <table>
+    <tr><th>項目</th><th>個数・回数</th><th>容量・備考</th></tr>
+    <tr><td>A</td><td>512×4096 = <b>2,097,152</b> 個のint8</td><td>2 MiB</td></tr>
+    <tr><td>W</td><td>4096×4096 = <b>16,777,216</b> 個のint8</td><td>16 MiB</td></tr>
+    <tr><td>D</td><td>512×4096 = <b>2,097,152</b> 個のint32</td><td>8 MiB</td></tr>
+    <tr><td>sA</td><td><b>512</b> 個のf32</td><td>2 KiB</td></tr>
+    <tr><td>sW</td><td><b>4096</b> 個のf32</td><td>16 KiB</td></tr>
+    <tr><td>DPAS命令数（M=8）</td><td>(512/8)×(4096/16)×(4096/32) = 64×256×128 = <b>2,097,152回</b></td><td>総MAC = M×N×K = 8,589,934,592</td></tr>
+    <tr><td>エピローグのスケール乗算</td><td>M×N = <b>2,097,152回</b></td><td>Dの要素1個につき1回（<code>sA[m]·sW[n]·D[m][n]</code>）</td></tr>
+  </table>
+  <p class="cap" style="margin-top:2px">decode（M=1）ではAは1×K、sAは1個、Dは1×N個。DPASはM=4へパディングされるため、
+  命令数は <code>1×(N/16)×(K/32)</code>（この例では 1×256×128 = 32,768回）になり、4行のうち3行は無駄になります。</p>
+
+  <p style="margin-bottom:4px"><b>回転なし（W8、32値ごとに1スケール、S=32）との比較</b>（K=4096、M=512、N=4096）</p>
+  <table>
+    <tr><th>項目</th><th>H8R（K全体で1スケール）</th><th>W8（32値ごと）</th></tr>
+    <tr><td>sAの個数</td><td>M = 512</td><td>M×(K/32) = 65,536</td></tr>
+    <tr><td>sWの個数</td><td>N = 4,096</td><td>N×(K/32) = 524,288</td></tr>
+    <tr><td>D（int32部分和）の個数</td><td>M×N = 2,097,152（最終和）</td><td>M×N×(K/32) = 268,435,456（32値ごとの部分和）</td></tr>
+    <tr><td>エピローグのfloat補正</td><td>M×N = <b>2,097,152回</b></td><td>M×N×(K/32) = <b>268,435,456回</b>（128倍）</td></tr>
+  </table>
+  <div class="cap">W8でもDPASの回数は同じ（K/32回）ですが、32値ごとにfloatへ戻してスケールを掛ける補正が128倍になります。
+  H8RはK全体を1つのint32和にまとめ、最後にM×N回のスケール乗算をするだけです。</div>
+</div>
+
+<!-- ============================================================ -->
+<h2><span class="n">1</span>まず問題から — int8量子化と「スケール共有」の代償</h2>
+
+<p>H8が何をしているかを見る前に、普通の int8 GEMM が何をしているかを確認します。
+計算したいのは行列積（GEMM）です。</p>
+<div class="eq">C[m][n] = <span class="kC">Σ<sub>k</sub> A[m][k] ・ W[n][k]</span>
+  <small>（K = 4096〜16384 の内積）</small></div>
+
+<h3>重みは int8 コード＋共有スケールで保存される</h3>
+<p>重みは float のままではなく、<b>16個または32個の「スライス」ごとに1つの float スケールを共有</b>して保存されます。
+スライス内の値は int8 コード <code>q</code> で持ち、復元値は <code>ŵ = q × scale</code> です（非対称形式では min も付きます）。</p>
+<div class="eq">step = amax / 127 &nbsp;&nbsp;、&nbsp;&nbsp;
+  q = round(w / step) &nbsp;&nbsp;、&nbsp;&nbsp; ŵ = q × step</div>
+<p>ここで <code>amax</code> はそのスライス内の絶対最大値 <code>max|x|</code> です。
+スライス内の全値が同じ数 <code>step</code> を掛けて復元されるので、
+<b>一番大きい値にビット幅を合わせてしまい、小さい値はビットを失います</b>。</p>
+
+<div class="note">
+  <b>スケール係数 step の範囲：</b>固定の何倍という値ではなく、スライスごとに <code>step = amax/127</code>。
+  つまりスライス最大値の <b>1/127（約0.787%）</b>が1目盛りです。
+  int8コード <code>q</code> は −127〜+127（int8の負側 −128 まで使う実装では −128〜+127）なので、
+  復元値 <code>q·step</code> は <b>−amax〜+amax（±127目盛り＝最大で1×amax）</b>に入ります。
+  最大値は <code>q = ±127</code> でちょうど <code>amax</code>、半分の値は <code>q ≈ ±64</code> です。
+  例：<code>amax = 2.5</code> なら <code>step = 2.5/127 ≈ 0.0197</code>（2.5の約1/50.8）、
+  <code>amax = 12</code> なら <code>step ≈ 0.0945</code>。
+  非対称形式は <code>[min, max]</code> を 0〜255 に割り当て、<code>step = (max−min)/255</code> と <code>min</code> を持ちます。
+</div>
+
+<div class="note">
+  <b>amax がとる範囲：</b><code>amax = max|x|</code> なので <b>0以上</b>のスカラーで、
+  上限はデータ型しだいです（f32なら約 3.4×10<sup>38</sup>、GGUFのQ8_0はスケールをfp16で持つため約 65504 が上限）。
+  n個の値からなるスライスでは <code>RMS ≤ amax ≤ √n·RMS</code> が成り立ち、
+  比 <code>amax/RMS</code> は <b>1〜√n</b> の範囲に収まります。
+  32個なら 1〜約5.66、1024個なら 1〜32です。
+  <br>実際の値の目安：重みは <b>10<sup>−3</sup>〜10<sup>0</sup></b> 程度が多く、
+  活性は層によりますが <b>0.1〜10</b> 程度、外れ値では数十〜数百になることがあります。
+  全要素が0のスライスは <code>amax = 0</code> で、そのままでは <code>step = 0</code> になるため実装ではガードが必要です。
+  回転後（正規化 R）は RMS が不変で、amax は √n·RMS の上限から
+  <code>√(2 ln n)·RMS</code> 程度まで下がります（hb=1024 の実測で amax/RMS が 14.4 → 3.1）。
+</div>
+
+<div class="pan">
+  <div class="figno">図1 <span>16個で1スケールを共有するスライスのイメージ</span></div>
+  <div class="slicewrap">
+    <div class="bars16">
+      <div class="col"><div class="bar pos" style="height:100%"></div><div class="lab">12</div></div>
+      <div class="col"><div class="bar pos" style="height:25%"></div><div class="lab">3</div></div>
+      <div class="col"><div class="bar pos" style="height:10%"></div><div class="lab">1.2</div></div>
+      <div class="col"><div class="bar neg" style="height:16.7%"></div><div class="lab">-2</div></div>
+      <div class="col"><div class="bar pos" style="height:5%"></div><div class="lab">0.6</div></div>
+      <div class="col"><div class="bar pos" style="height:3.3%"></div><div class="lab">0.4</div></div>
+      <div class="col"><div class="bar neg" style="height:4.2%"></div><div class="lab">-0.5</div></div>
+      <div class="col"><div class="bar pos" style="height:20.8%"></div><div class="lab">2.5</div></div>
+      <div class="col"><div class="bar pos" style="height:12.5%"></div><div class="lab">1.5</div></div>
+      <div class="col"><div class="bar neg" style="height:6.7%"></div><div class="lab">-0.8</div></div>
+      <div class="col"><div class="bar pos" style="height:2.5%"></div><div class="lab">0.3</div></div>
+      <div class="col"><div class="bar pos" style="height:9.2%"></div><div class="lab">1.1</div></div>
+      <div class="col"><div class="bar neg" style="height:3.3%"></div><div class="lab">-0.4</div></div>
+      <div class="col"><div class="bar pos" style="height:1.7%"></div><div class="lab">0.2</div></div>
+      <div class="col"><div class="bar pos" style="height:18.3%"></div><div class="lab">2.2</div></div>
+      <div class="col"><div class="bar neg" style="height:12.5%"></div><div class="lab">-1.5</div></div>
+    </div>
+  </div>
+  <div class="scalebracket">この16個で <b>1つの scale</b> を共有（amax = 12、step = 12/127 ≈ 0.0945）</div>
+  <div class="cap">最大値 12 に合わせて step が決まるので、小さい値は「目盛り」の粗さに対して相対的に損をします。
+    たとえば最大値の17%の大きさ（約2.04）の値は、±22コード＝45段階しか使えません。</div>
+</div>
+
+<h3>小さい値は何ビット残るか</h3>
+<p>最大値に対する割合 <code>r</code> の値が使えるコード数は、
+<code>levels = 2·round(127·r) + 1</code>、残るビット数は <code>log<sub>2</sub>(levels)</code> です。</p>
+
+<div class="pan">
+  <div class="figno">図2 <span>スライス最大値に対する割合 → 使えるビット数（8ビットのうち）</span></div>
+  <div class="bitrow"><div class="r">100%</div><div>±127 → 255段階</div><div>8.0 bit</div>
+    <div class="bitbar"><div class="kept" style="width:100%"></div></div></div>
+  <div class="bitrow"><div class="r">87%</div><div>±110 → 221段階</div><div>7.8 bit</div>
+    <div class="bitbar"><div class="kept" style="width:97.5%"></div><div class="lost" style="width:2.5%"></div></div></div>
+  <div class="bitrow"><div class="r">50%</div><div>±64 → 129段階</div><div>7.0 bit</div>
+    <div class="bitbar"><div class="kept" style="width:87.5%"></div><div class="lost" style="width:12.5%"></div></div></div>
+  <div class="bitrow keyrow"><div class="r">17%</div><div>±22 → 45段階</div><div>5.5 bit</div>
+    <div class="bitbar"><div class="kept" style="width:68.8%"></div><div class="lost" style="width:31.2%"></div></div></div>
+  <div class="bitrow"><div class="r">5%</div><div>±6 → 13段階</div><div>3.7 bit</div>
+    <div class="bitbar"><div class="kept" style="width:46.3%"></div><div class="lost" style="width:53.7%"></div></div></div>
+  <div class="bitrow"><div class="r">&lt;0.4%</div><div>±0 → 1段階（0に丸め）</div><div>0 bit</div>
+    <div class="bitbar"><div class="kept" style="width:4%"></div><div class="lost" style="width:96%"></div></div></div>
+  <div class="cap">緑＝使えるビット、斜線＝失われるビット。これが「スライス共有の代償」です。
+    半ステップ（step/2 ≈ amax の 0.4%）未満の値は 0 に丸められて消えます。</div>
+</div>
+
+<div class="ok">
+  <b>精度のものさしは amax / RMS。</b><br>
+  int8の刻みは <code>Δ = step = amax/127</code>。丸め誤差はほぼ <code>Δ²/12</code> なので、
+  信号対雑音比は <code>SNR ∝ (RMS/Δ)² = (127・RMS/amax)²</code> になります。
+  つまり <b><code>amax/RMS</code> が 1 に近いほど8ビットをフル活用</b>でき、
+  Hadamard回転はこの比を下げるための変換です。
+</div>
+
+<div class="pan">
+  <div class="figno">コラム <span>丸め誤差の雑音 Δ²/12 はどこから来るか（統計処理の前提つき）</span></div>
+  <p style="margin-top:0">量子化の丸め誤差を <code>e = round(w/Δ)·Δ − w</code> と書きます。
+    ここで <code>round</code> は最近傍への丸めです。誤差は必ず <code>−Δ/2 ≤ e ≤ +Δ/2</code> に収まりますが、
+    その「二乗の平均」は <code>Δ²/12</code> になります。理由は次の2段階です。</p>
+
+  <svg viewBox="0 0 900 205" style="width:100%;height:auto;display:block;margin:6px 0 2px" role="img"
+       aria-label="丸め誤差のノコギリ波と、誤差が一様分布するときの確率密度">
+    <line x1="40" y1="110" x2="560" y2="110" stroke="#2c313a" stroke-width="1"/>
+    <line x1="55" y1="30" x2="55" y2="190" stroke="#2c313a" stroke-width="1"/>
+    <line x1="55" y1="40" x2="560" y2="40" stroke="#2c313a" stroke-width="1" stroke-dasharray="3 4" opacity=".5"/>
+    <line x1="55" y1="180" x2="560" y2="180" stroke="#2c313a" stroke-width="1" stroke-dasharray="3 4" opacity=".5"/>
+    <polyline points="55,110 125,180 125,40 195,110 265,180 265,40 335,110 405,180 405,40 475,110"
+              fill="none" stroke="#6ea8fe" stroke-width="2.5"/>
+    <g fill="#9aa0a6" font-size="12" font-family="ui-sans-serif,system-ui,sans-serif">
+      <text x="6" y="44">+Δ/2</text>
+      <text x="26" y="114">0</text>
+      <text x="0" y="184">−Δ/2</text>
+      <text x="52" y="200">0</text>
+      <text x="188" y="200">Δ</text>
+      <text x="328" y="200">2Δ</text>
+      <text x="468" y="200">3Δ</text>
+      <text x="60" y="22" fill="#e8eaed">丸め誤差 e(w)：ノコギリ波</text>
+      <text x="565" y="114">w</text>
+      <text x="640" y="24" fill="#e8eaed">e の出現確率（一様分布）</text>
+      <text x="600" y="116">1/Δ</text>
+      <text x="742" y="62">面積 = 1</text>
+      <text x="655" y="200">−Δ/2</text>
+      <text x="738" y="200">0</text>
+      <text x="812" y="200">+Δ/2</text>
+      <text x="760" y="176">e</text>
+    </g>
+    <line x1="640" y1="180" x2="870" y2="180" stroke="#2c313a" stroke-width="1"/>
+    <line x1="640" y1="70" x2="870" y2="70" stroke="#2c313a" stroke-width="1" stroke-dasharray="3 4" opacity=".5"/>
+    <rect x="670" y="70" width="160" height="110" fill="rgba(105,201,160,.14)" stroke="#69c9a0" stroke-width="2"/>
+    <line x1="750" y1="62" x2="750" y2="186" stroke="#69c9a0" stroke-width="1" stroke-dasharray="3 3" opacity=".6"/>
+  </svg>
+  <div class="cap" style="margin-top:2px">左：<code>e(w)</code> は小数点以下の端数に応じてノコギリ状に振れます。
+    右：<b>端数が区間の中で一様に散らばっていると仮定</b>すると、誤差は <code>[-Δ/2, +Δ/2]</code> の一様分布になり、
+    その分散（＝誤差電力の平均）が <code>Δ²/12</code> です。</div>
+
+  <div class="eq" style="font-size:15px;text-align:left;background:#14181f;border:1px solid var(--line);
+       border-radius:7px;padding:10px 14px;margin:10px 0">
+    E[e] = (1/Δ) ∫<sub>−Δ/2</sub><sup>Δ/2</sup> e de = 0<br>
+    E[e²] = (1/Δ) ∫<sub>−Δ/2</sub><sup>Δ/2</sup> e² de
+    = (1/Δ) [ e³/3 ]<sub>−Δ/2</sub><sup>Δ/2</sup>
+    = (1/Δ) · (Δ³/12) = <b>Δ²/12</b><br>
+    <small>→ RMSE = √(Δ²/12) = Δ/√12 ≈ 0.289 Δ</small>
+  </div>
+
+  <p style="margin-bottom:4px"><b>省略されている「統計処理」＝次の仮定です。</b></p>
+  <ul style="margin-top:0">
+    <li><b>端数の一様性</b>：スライス内の値が粗い刻み <code>Δ</code> に対して十分にばらついており、
+      <code>w/Δ</code> の小数部分がほぼ一様に分布している（高分解能近似）。値を <code>k·Δ</code> ちょうどに置くと誤差は0になり、
+      逆に全部が <code>Δ/2</code> 付近に偏ると誤差は最大になります。</li>
+    <li><b>平均0・無相関</b>：最近傍丸めなので平均は0。値どうし・成分どうしの丸め誤差が無相関とみなせるので、
+      二乗誤差（ノイズ電力）は足し算できます。内積のノイズは <code>Σ a<sub>i</sub>²·E[e<sub>i</sub>²]</code> のように評価できます。</li>
+    <li><b>飽和なし</b>：<code>amax</code> を ±127 に合わせているので範囲外への切り捨て（クリップ）は起きないとします。</li>
+    <li><b>最悪値との違い</b>：絶対値の上限は <code>Δ/2</code> なので、最悪ケースの二乗誤差は <code>Δ²/4</code>。
+      <code>Δ²/12</code> はその 1/3 で、「代表値・平均的な値」の評価です。</li>
+  </ul>
+  <div class="cap" style="margin-top:4px">なお SNR を厳密に書くと
+    <code>SNR = RMS² / (Δ²/12) = 12·(RMS/Δ)²</code> です。
+    要約メモの <code>SNR ∝ (RMS/Δ)²</code> は、この定数 12 を省略して「比例する」と書いたものです。</div>
+</div>
+
+<div class="note">
+  <b>速さの話もここから始まります。</b>
+  スケールは float なので、int32 の整数和の中に混ぜられません。
+  16〜32個ごとにスケールを共有していると、<b>その区切りごとに整数の世界から抜けて float 補正をする</b>必要があります。
+  H8は「回転で値のばらつきを抑える → K全体で1スケールにできる → 補正が最後の1回で済む」という流れです。
+  詳しくは <a href="#sec4" style="color:var(--c)">第4節</a> で図にします。
+</div>
+
+<div class="pan">
+  <div class="figno">コラム <span>B60のint8 DPAS命令 — 1命令が扱う行列の形とデータ型</span></div>
+  <p style="margin-top:0">最適化では「GPUが1命令で何を計算できるか」が重要です。
+  Intel Arc Pro B60（Xe2 / Battlemage、16レーンXMX）がint8 GEMMで実行するDPAS命令は、
+  次の行列積和を<b>1命令</b>で行います。</p>
+  <div class="eq" style="font-size:15px">D<sub>M×16</sub>(int32) = C<sub>M×16</sub>(int32) + A<sub>M×32</sub>(int8) × W<sub>32×16</sub>(int8)</div>
+  <table>
+    <tr><th>オペランド</th><th>役割</th><th>形</th><th>データ型</th><th>自由度</th></tr>
+    <tr><td><b>A</b></td><td>活性（トークン行）</td><td><b>4×32</b> または <b>8×32</b></td><td>int8（uint8も可）</td><td>行数Mだけ2択（4 or 8）。K=32固定</td></tr>
+    <tr><td><b>B</b>（W）</td><td>重み（出力列）</td><td><b>32×16</b></td><td>int8</td><td><b>固定</b>（K=32、N=16）</td></tr>
+    <tr><td><b>C / D</b></td><td>アキュムレータ（積和の初期値・途中和）</td><td><b>4×16</b> または <b>8×16</b></td><td>int32</td><td>AのMに追従</td></tr>
+  </table>
+  <p style="margin-bottom:4px">16レーンへの割り当ては次の通りです（<code>zero/kernels/gemm/tile.h.cl:114-116</code>）。</p>
+  <table>
+    <tr><th>レーン</th><th>担当するデータ</th><th>レジスタ量（M=8のとき）</th></tr>
+    <tr><td>レーン l（0〜15）</td><td>A：各行のK値 <code>2l, 2l+1</code>（16レーン×2個 = K=32）</td><td>short8（8行×2個のint8 = 16バイト）</td></tr>
+    <tr><td>同じレーン l</td><td>W：列lのK=32個の重み（8ワード）</td><td>int8（8×int32 = 32バイト）</td></tr>
+    <tr><td>同じレーン l</td><td>出力：列lの行0〜M−1のint32</td><td>int8（8個のint32）</td></tr>
+  </table>
+  <ul>
+    <li><b>1命令の積和数：</b>M=8なら <b>8×16×32 = 4,096 MAC</b>（8,192 OP）。M=4なら 2,048 MAC。</li>
+    <li><b>16レーン＝Wの16列：</b>1レーンが出力列1つを担当します。N=16は16レーンに固定で、
+      16列より多い出力は「16列グループ」に分けて複数回のDPASにします。</li>
+    <li><b>K=32固定：</b>int8のDPAS深さは systolic depth 8 × OpsPerChannel 4 = 32。
+      Kが4096なら <code>4096/32 = 128</code> 回のDPASで同じint32アキュムレータに足し込みます。</li>
+    <li><b>W全体は固定形状ではない：</b>W行列（K×N）は <code>K/32 × N/16</code> 個の「32×16」タイルに分割されます。
+      各タイルの中身が固定で、全体のK・Nは任意です。</li>
+    <li><b>8レーン形との違い：</b>split DPAS / DPASW の8レーン形はAlchemistやArc 140T向け。
+      B60を含むBシリーズは16レーン形です（<code>zero/xe2/engine_xe2.h:47</code>）。</li>
+    <li><b>参考（fp16の場合）：</b>A・Wがfp16、C/Dがfloat、K=16、N=16。int8とはKの深さだけが異なります。</li>
+    <li><b>Cはバイアス専用ではない：</b>Cは「D = C + A×W」の初期値・途中累積を入れるint32アキュムレータです。
+      Kループの1回目は0、2回目以降は直前のDを入れます。バイアスはスケール乗算（およびトークン・列スケール）の後の
+      float epilogueで <code>out = (sA・sW)・D + bias</code> として加えるのが普通で、int32のCには入れません
+      （int32のCはスケール前の生の整数和なので、floatのバイアスを直接足せないため）。</li>
+  </ul>
+
+  <div class="note" style="margin-bottom:6px">
+    <b>回転の有無でGPU命令の数は変わるか？</b><br>
+    <b>DPAS本体の命令数は変わりません。</b>総積和数 M×N×K は回転の有無で同じで、
+    8×16の出力タイルあたり K/32 回のDPASという回数も同じです。<br>
+    変わるのは<b>DPASの周辺にあるスケール補正の命令数</b>です（K=4096の場合）：
+    <ul style="margin:6px 0 4px">
+      <li><b>回転なし（W8、32値ごとに1スケール）：</b>出力1要素あたり <code>K/32 = 128</code> 回のfloatスケール補正（読み込み＋FMA）</li>
+      <li><b>回転あり H8（256値ごとに1スケール）：</b>出力1要素あたり <code>K/256 = 16</code> 回</li>
+      <li><b>回転あり H8R（K全体で1スケール）：</b>出力1要素あたり <b>1回</b>のfloat乗算（列スケール×トークンスケール）</li>
+    </ul>
+    回転自体は<b>加減算だけ</b>のFWHTを追加します（hb=1024なら重み1行あたり <code>K·log<sub>2</sub>1024 = K×10</code> 回）。
+    重みの回転は起動時に一度、活性の回転はトークン生成時に融合されるので、
+    ホットループから128回の補正が消えてDPASを連続発行できることが速度向上の本体です。
+  </div>
+
+  <div class="note" style="margin-bottom:6px">
+    <b>スケール境界とDPASのK=32：DPASはスケールごとに分割されるのか？</b><br>
+    int8 DPASの内側の深さは<b>K=32固定</b>です（16は出力列数N）。そのため、スケールの境界とK=32の関係は次のように整理できます。
+    <table style="margin:8px 0">
+      <tr><th>スケール境界</th><th>K=32との関係</th><th>DPAS命令数</th><th>出力1要素あたりのfloat補正</th></tr>
+      <tr><td><b>16値ごと</b>（per-16：Q6_K、Q2_K、Q3_K、IQ2_XS / IQ2_S、IQ1_S / IQ1_M、NVFP4のexact per-16、W8の100/102）</td><td>32の途中でスケールが変わる</td><td><b>2倍</b>（半分成分を0埋めして2回DPAS）</td><td>K/16回</td></tr>
+      <tr><td><b>32値ごと</b>（Q8_0、Q4_0、IQ4_NL、Q2_0、MXFP4、Q4_1 / Q5_0 / Q5_1 / Q8_1、NVFP4折り畳み、IQ4_XS、IQ3_S / IQ3_XXS、IQ2_XXS、Q4_K / Q5_Kの32サブブロック、W8の101/103）</td><td><b>境界が一致</b></td><td>K/32（増えない）</td><td><b>K/32回</b></td></tr>
+      <tr><td><b>256値ごと</b>（H8）</td><td>8回のDPASで1境界</td><td>K/32（増えない）</td><td>K/256回</td></tr>
+      <tr><td><b>K全体で1つ</b>（H8R）</td><td>境界なし</td><td>K/32（増えない）</td><td><b>1回</b></td></tr>
+    </table>
+    <ul style="margin:4px 0 4px">
+      <li><b>32値スケール：</b>1回のDPASがちょうど1スライス（32値）に対応するので、<b>DPASを追加分割する必要はない</b>。
+        ただし32値ごとにスケールが違うため、int32の部分和をK全体で1つのint32に足し切ることはできず、
+        1回のDPASごとにfloatへ戻してスケールを掛ける必要がある
+        （<code>out = Σ_s s_s · DPAS_s</code>）。命令数の増加ではなく、<b>K/32回のfloat補正</b>がコストになる。</li>
+      <li><b>16値スケール：</b>DPASのK=32の途中でスケールが変わるため、32ブロックを2回のDPASに分け、
+        片方の重みを0で埋めて計算する。DPAS命令数が2倍になり、効率が半分になる
+        （<code>zero/kernels/gemm_x8.cl:300-304</code>：
+        <code>// per-16 scales: each half of a 32-block alone, the other half's weights zero</code>）。</li>
+      <li><b>H8 / H8R：</b>境界が256値またはK全体なのでDPASの分割は起きず、float補正もK/256回または1回まで減る。
+        これが回転で速度が上がる理由の一つ。</li>
+      <li><b>性能低下が起きる型：</b>スケールが16値ごとに変わる型、具体的には <b>Q6_K、Q2_K、Q3_K、IQ2_XS / IQ2_S、
+        IQ1_S / IQ1_M</b> と、<b>NVFP4を16値ごとのUE4M3スケールのまま厳密に扱う形（Q8_16）</b>です。
+        逆に <b>Q8_0、Q4_0、IQ4_NL、Q2_0、MXFP4、IQ4_XS、IQ3_S / IQ3_XXS、IQ2_XXS、Q4_K / Q5_K</b> は
+        32値スケールなのでDPAS分割は起きません（ただしK/32回のfloat補正は残る）。
+        また Q4_K / Q5_K / Q2_K のmin項（非対称量子化のオフセット）は、DPAS分割ではない別のint32和・補正が必要で、
+        追加の命令コストになります。</li>
+    </ul>
+  </div>
+
+  <div class="cap">出典：<code>G:\Intel\oneAPI\compiler\2026.1\include\sycl\ext\intel\esimd\xmx\dpas.hpp</code>、
+    <code>G:\Intel\oneAPI\vtune\2026.6\resource\benchmarks\cl\DpasINT8.cl</code>（8×16×32、OPS_PER_CHAN=4）、
+    <code>zero/kernels/gemm/tile.h.cl</code>、<code>zero/xe2/engine_xe2.h</code>。
+    Level Zero API自体はDPASの形状を規定せず、形状はGPU ISAとoneAPIのESIMD・OpenCL拡張で定義されます。</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="sec2"><span class="n">2</span>Hadamard回転の正体 — 足し引きだけの直交変換</h2>
+
+<p>Hadamard行列 <code>H</code> は、要素が <b>+1 と −1 だけ</b> の正方行列です。
+一番小さい4×4の例を先に書きます。</p>
+
+<div class="pan">
+  <div class="figno">コラム <span>Jacques Hadamard（1865–1963）は何をした人か</span></div>
+  <p style="margin-top:0">フランスの数学者。解析学・数論・幾何学・微分方程式など幅広い分野で業績を残しました。
+    本ページの「Hadamard行列」は彼の名にちなみますが、彼が量子化やLLM・GEMMを研究したわけではありません。</p>
+  <ul>
+    <li><b>Hadamard行列と最大行列式（1893）：</b>論文 <i>Résolution d'une question relative aux déterminants</i> で、
+      要素が ±1 の n×n 行列の行列式の上限
+      <code>|det A| ≤ n<sup>n/2</sup></code> を示し、等号成立条件が<b>行が互いに直交していること</b>であることを明らかにしました。
+      等号を満たす行列が Hadamard 行列です。
+      ただし <code>2<sup>k</sup></code> 次の構成（Sylvester構成）は Sylvester が1867年に先に与えており、
+      H8が使う2の冪の行列は正確には <b>Sylvester型（Walsh–Hadamard行列）</b>です。
+      4の倍数のすべての次数で Hadamard 行列が存在するかは <b>Hadamard予想</b>として未解決です。</li>
+    <li><b>他の有名な業績：</b>素数定理の証明（1896年、de la Vallée Poussin と独立に）、
+      Hadamard不等式、Hadamard積（行列の要素ごとの積）、Hadamardの三円定理・因数分解定理（整関数論）、
+      負曲率曲面の測地流（1898年、カオス理論の先駆け）、偏微分方程式の不適切性の例（Hadamardの例）など。
+      量子計算の「Hadamardゲート」も彼の名に由来します。</li>
+    <li><b>H8との関係：</b>H8で使っているのは、Hadamard行列の<b>直交性（<code>H<sup>T</sup>H = nI</code>）</b>と、
+      Sylvester型の構造から来る<b>高速バタフライ（FWHT）</b>です。
+      「回転でエネルギーを散らして値を均一にする」性質は行列の直交性から直ちに従う帰結で、
+      Hadamardの定理そのものというより、20世紀以降の統計・信号処理・量子化への応用です。</li>
+  </ul>
+</div>
+
+<div class="pan">
+  <div class="figno">コラム <span>Hadamard変換と離散フーリエ変換（DFT）はどう違うか</span></div>
+  <p style="margin-top:0">どちらも「値を混ぜ合わせる直交変換」で、見た目も使い方も少し似ています。
+  実際には<b>無関係ではなく、同じ「有限アーベル群のフーリエ変換」という枠組みの親戚</b>です。
+  本質的な違いは<b>どの群のフーリエ変換か</b>にあります。</p>
+  <table>
+    <tr><th></th><th>Walsh–Hadamard変換（H8が使うもの）</th><th>離散フーリエ変換（DFT）</th></tr>
+    <tr><td>群</td><td><code>(Z/2Z)<sup>k</sup></code>（ビットごとのXOR）</td><td><code>Z/nZ</code>（mod nの足し算）</td></tr>
+    <tr><td>文字（基底）</td><td><code>χ<sub>a</sub>(x) = (−1)<sup>a·x</sup></code></td><td><code>χ<sub>a</sub>(x) = e<sup>−2πi·a·x/n</sup></code></td></tr>
+    <tr><td>行列の要素</td><td><b>±1の実数</b></td><td><b>複素数の回転因子</b></td></tr>
+    <tr><td>インデックス</td><td>ビット列の内積（XOR）</td><td>整数の積（mod n）</td></tr>
+    <tr><td>畳み込み定理</td><td>XOR畳み込み</td><td>巡回畳み込み</td></tr>
+    <tr><td>逆変換</td><td><code>H<sub>n</sub>² = nI</code>（正規化で <code>R² = I</code>）</td><td>正規化DFTは <code>U⁴ = I</code>（固有値は 1, −1, i, −i）</td></tr>
+    <tr><td>バタフライ</td><td><b>足し算・引き算だけ</b>（twiddleなし）</td><td>足し算・引き算＋<b>複素twiddle乗算</b></td></tr>
+  </table>
+  <ul>
+    <li><b>n=2では一致：</b>DFT2は
+      <code>[[1, 1], [1, −1]]</code> で、これはHadamard行列 <code>H₂</code> そのものです。</li>
+    <li><b>n=4以上では一致しない：</b>DFT4は <code>1, −i, −1, i</code> を含みますが、Hadamardは±1だけです。
+      一部の行（周波数0や2）だけが一致します。</li>
+    <li><b>構造の類似：</b>Sylvester型Hadamardは <code>H<sub>2<sup>k</sup></sub> = H₂ ⊗ H₂ ⊗ … ⊗ H₂</code> のクロネッカー積で、
+      FFTのCooley–Tukey分解と同じように <code>O(n log n)</code> のバタフライに分けられます。
+      ただしFFTの各段にはtwiddle因数が付くのに対し、Hadamardではそれが<b>すべて1</b>です。
+      「WHTはtwiddleが全部1のFFT」のような見た目になっています。</li>
+    <li><b>複素Hadamard行列との関係：</b>正規化したDFT行列は全要素の絶対値が <code>1/√n</code> で直交するため、
+      <b>複素Hadamard行列</b>の一種です。実Hadamard行列（±1）はその実数特殊ケースと見なせます。</li>
+    <li><b>H8がHadamardを選ぶ理由：</b>±1の足し引きだけなので<b>整数だけで厳密に計算でき</b>、
+      int8量子化の前に丸め誤差なく回転できます。DFTを回転に使うと複素数のtwiddle乗算が入り、
+      int8の整数パイプラインに乗らず高コストになります。</li>
+  </ul>
+  <div class="cap">まとめると、両者は「有限アーベル群のフーリエ変換」という共通の枠組みを持ちますが、
+    Hadamardは <code>(Z/2)<sup>k</sup></code> のフーリエ変換、DFTは <code>Z/n</code> のフーリエ変換であり、
+    要素が±1か複素根か、twiddle乗算があるか、畳み込みがXORか巡回かが異なります。</div>
+</div>
+
+<div class="pan">
+  <div class="figno">コラム <span>GoogleのTurboQuantはHadamard回転を使っているか（論文と実装を分けて確認する）</span></div>
+  <p style="margin-top:0"><b>結論：</b>TurboQuantの論文（arXiv:2504.19874v1）<b>自体</b>は「Hadamard回転」を明示的に使っていません。
+  使っているのは<b>一般的なランダム回転（密な直交行列 <code>Π ∈ R<sup>d×d</sup></code>）</b>です。
+  一方、TurboQuantの<b>実装・派生実装</b>では、その回転を<b>ランダム符号付きHadamard変換</b>
+  <code>H · diag(±1)</code> に置き換える例がよく使われます。
+  「TurboQuantはHadamard回転を使う」という表現は、<b>論文そのものではなく実装版について言うのが正確</b>です。</p>
+
+  <table>
+    <tr><th></th><th>TurboQuant論文 v1（2504.19874v1）</th><th>PolarQuant論文 v1（2502.02617v1）</th><th>実装・派生実装の例</th></tr>
+    <tr><td>回転の正体</td><td><b>密なランダム直交行列 <code>Π</code></b>。<br>ランダムな正規行列にQR分解を適用して生成</td><td><b>ランダムな前処理行列</b>（random preconditioning）。<br>実装では直交するランダム回転行列 <code>P</code></td><td><b>ランダム符号付きHadamard変換</b><br><code>H · diag(±1)</code>（2の冪ブロックごと）</td></tr>
+    <tr><td>論文内のHadamard言及</td><td><b>なし</b>（“Hadamard”“Walsh”は0件）</td><td>関連研究として「random Hadamard matrices」を引用。<br>自手法の本文は random rotation / preconditioning</td><td>Hadamard変換を回転として使用</td></tr>
+    <tr><td>回転の計算量</td><td><code>O(d<sup>2</sup>)</code>（<code>d×d</code> 行列積 <code>y = Πx</code>、復元は <code>Π<sup>T</sup>ỹ</code>）</td><td>回転行列との積（実装依存）</td><td><code>O(d log d)</code>（FWHT、加減算のみ）</td></tr>
+    <tr><td>回転の目的</td><td>ベクトルをランダムに回して各座標をBeta分布・ガウス分布に近づけ、<b>外れ値の影響を平らにする</b></td><td>角度の分布を集中させ、正規化なしで量子化できるようにする</td><td>同じ目的（外れ値を平らにし、座標をほぼ独立・ガウス的にする）を高速に達成</td></tr>
+    <tr><td>量子化の中身</td><td>回転後、座標ごとに<b>Lloyd–Maxスカラー量子化</b>。<br>内積用には残差に<b>QJL（1ビット）</b>を追加</td><td>回転後、<b>極座標</b>に変換して角度を量子化</td><td>回転後の座標を量子化（KVキャッシュなど）</td></tr>
+    <tr><td>主な対象</td><td><b>KVキャッシュ</b>、ベクトル検索（高次元ベクトルのオンライン量子化）</td><td>KVキャッシュ</td><td>KVキャッシュ（llama.cpp、Qdrant、vLLM/Triton系など）</td></tr>
+  </table>
+
+  <ul>
+    <li><b>論文のAlgorithm 1（TurboQuant<sub>mse</sub>）の流れ：</b>
+      (1) ランダム回転行列 <code>Π ∈ R<sup>d×d</sup></code> を生成（ランダムな正規行列のQR分解）、
+      (2) <code>y ← Π · x</code>、
+      (3) 各座標を <code>idx<sub>j</sub> ← argmin<sub>k</sub> |y<sub>j</sub> − c<sub>k</sub>|</code> で量子化、
+      (4) 復元は <code>x̃ ← Π<sup>T</sup> · ỹ</code>。
+      ここにHadamard行列 <code>H</code> は出てきません。</li>
+    <li><b>QJLもHadamardではない：</b>QJLはランダムなガウス行列による投影と符号ビット（1ビット）を使うもので、
+      TurboQuantの「内積誤差を偏らせないための残差補正」の役割です。</li>
+    <li><b>なぜ実装ではHadamardが選ばれるか：</b>密な <code>d×d</code> 回転は <code>O(d<sup>2</sup>)</code> ですが、
+      Hadamardは <code>O(d log d)</code> の加減算だけで済み、ベクトルのノルム（内積）を厳密に保ちます。
+      しかも統計的には、ランダム符号付きHadamard変換も「どんな固定ベクトルでも座標をほぼガウス分布にする」性質があり、
+      密なランダム回転の代わりとして使いやすいのです。
+      （PolarQuant論文も関連研究で、注意機構の埋め込みを量子化する前の前処理としてrandom Hadamard matricesを挙げています。）</li>
+    <li><b>H8との共通点：</b>どちらも<b>直交変換で値を混ぜ、外れ値の影響を平らにしてから量子化する</b>という発想です。
+      TurboQuantはKVキャッシュのベクトルを回転して<b>コードブック量子化</b>するのに対し、
+      H8はGEMMの<b>K軸</b>（トークンや出力列は混ぜない）をHadamard回転し、<b>int8コード＋スケール</b>で量子化します。</li>
+    <li><b>H8との違い：</b>H8の回転は<b>固定のHadamard行列（±1の加減算のみ）</b>なので、整数パイプラインで丸め誤差なく計算でき、
+      重みは起動時に1回、活性はトークンごとに回転すれば済みます。
+      TurboQuant論文の回転は<b>密なランダム直交行列</b>で、行列積のコストも量子化の目的（MSE最適・内積最適）も異なります。</li>
+  </ul>
+  <div class="cap">まとめると、TurboQuant論文が使うのは「密なランダム回転」であり、Hadamard回転はその実装版・高速化版として使われることが多い、という整理が正確です。
+  目的（外れ値を平らにして量子化しやすくする）はH8のHadamard回転と同じですが、論文レベルの手法・行列・計算量・量子化方式は別物です。</div>
+</div>
+
+<div class="pan">
+  <div class="figno">図3 <span>hb = 4 の Hadamard 行列 H（<code>(-1)^popcount(i &amp; j)</code>）</span></div>
+  <div class="hwrap">
+    <table class="hmat">
+      <tr><th></th><th>j=0</th><th>j=1</th><th>j=2</th><th>j=3</th></tr>
+      <tr><th class="ri">i=0</th><td class="pos">+1</td><td class="pos">+1</td><td class="pos">+1</td><td class="pos">+1</td></tr>
+      <tr><th class="ri">i=1</th><td class="pos">+1</td><td class="neg">-1</td><td class="pos">+1</td><td class="neg">-1</td></tr>
+      <tr><th class="ri">i=2</th><td class="pos">+1</td><td class="pos">+1</td><td class="neg">-1</td><td class="neg">-1</td></tr>
+      <tr><th class="ri">i=3</th><td class="pos">+1</td><td class="neg">-1</td><td class="neg">-1</td><td class="pos">+1</td></tr>
+    </table>
+    <div style="flex:1;min-width:260px">
+      <p style="margin-top:0"><code>H<sub>4</sub> = </code></p>
+      <div class="eq" style="margin:4px 0;text-align:left;font-size:14px">
+        [[ 1,  1,  1,  1],<br>
+        &nbsp;[ 1, -1,  1, -1],<br>
+        &nbsp;[ 1,  1, -1, -1],<br>
+        &nbsp;[ 1, -1, -1,  1]]
+      </div>
+      <p class="cap" style="margin-top:8px">各要素は <code>(-1)^popcount(i &amp; j)</code>。
+        <code>i &amp; j</code> をビットANDし、立っているビット数を数え、偶数なら +1、奇数なら −1。</p>
+    </div>
+  </div>
+  <ul style="margin-bottom:0">
+    <li><b>0行目は全部 +1</b> → 回転後の0番目の成分は<b>ブロックの平均</b>（和）になります。</li>
+    <li>残りの行は +1/−1 の模様で、0行目と直交しています（内積が0）。</li>
+    <li><code>H<sup>T</sup>H = hb・I</code>。つまり回転してから同じ回転を戻すと、全成分が <code>hb</code> 倍で元に戻ります。</li>
+  </ul>
+</div>
+
+<h3>計算は「足し算と引き算」だけ（FWHT）</h3>
+<p>Hadamard回転は行列積をそのまま計算する必要がありません。
+ペアの和と差を取る操作を、ペアの距離を2倍にしながら繰り返すだけで済みます（高速Walsh-Hadamard変換、FWHT）。</p>
+
+<div class="pan">
+  <div class="figno">図4 <span>バタフライ：段が進むほどペアの距離が広がる（8要素＝3段の例）</span></div>
+  <div class="groups">
+    <div class="grow s1">
+      <div class="gl">第1段<br>隣り合う2個</div>
+      <div class="cells">
+        <div class="grp"><div class="cell">0</div><div class="cell">1</div></div>
+        <div class="grp"><div class="cell">2</div><div class="cell">3</div></div>
+        <div class="grp"><div class="cell">4</div><div class="cell">5</div></div>
+        <div class="grp"><div class="cell">6</div><div class="cell">7</div></div>
+      </div>
+    </div>
+    <div class="grow s2">
+      <div class="gl">第2段<br>距離2のペア</div>
+      <div class="cells">
+        <div class="grp"><div class="cell">0</div><div class="cell">1</div><div class="cell">2</div><div class="cell">3</div></div>
+        <div class="grp"><div class="cell">4</div><div class="cell">5</div><div class="cell">6</div><div class="cell">7</div></div>
+      </div>
+    </div>
+    <div class="grow s3">
+      <div class="gl">第3段<br>距離4のペア</div>
+      <div class="cells">
+        <div class="grp"><div class="cell">0</div><div class="cell">1</div><div class="cell">2</div><div class="cell">3</div><div class="cell">4</div><div class="cell">5</div><div class="cell">6</div><div class="cell">7</div></div>
+      </div>
+    </div>
+  </div>
+  <div class="cap">枠の色はその段で「どこと組むか」を表します。実際のコードは1段ごとに
+    <code>a = v[i+j]; b = v[i+j+h]; v[i+j] = a+b; v[i+j+h] = a-b;</code>（<code>h</code> は 1, 2, 4, …）を繰り返すだけです。</div>
+</div>
+
+<div class="grid2">
+  <div>
+    <div class="eq" style="font-size:14px;text-align:left">
+      for (h = 1; h &lt; hb; h *= 2)<br>
+      &nbsp;&nbsp;for each block of 2h:<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;a = v[i+j];&nbsp; b = v[i+j+h];<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;v[i+j] = a + b;&nbsp; v[i+j+h] = a - b;
+    </div>
+  </div>
+  <div>
+    <ul style="margin-top:0">
+      <li>掛け算は1回も出てきません（±1 を掛けるだけ）。</li>
+      <li>段の順番は入れ替えても同じ結果になります（ビットごとの積に分解できるため）。</li>
+      <li>エンジンでは <code>hb = 1024 = 2<sup>10</sup></code> が最大。10段のうち<b>6段はレジスタ内</b>、
+        <b>4段は16レーン間</b>（<code>intel_sub_group_shuffle_xor</code> を1段1回）。ローカルメモリもバリアも不要です。</li>
+    </ul>
+  </div>
+</div>
+
+<h3>「回転」と呼ぶ理由と、適用する軸</h3>
+<div class="grid2">
+  <div class="pan" style="margin-top:8px">
+    <div class="figno">なぜ「回転」か</div>
+    <p>正規化した <code>R = H/√hb</code> は直交行列（<code>R<sup>T</sup>R = I</code>、<code>det = +1</code>）で、
+      <code>R² = I</code> です。2回適用すると元に戻る＝<b>1回は180°の半回転</b>にあたります。</p>
+    <table style="margin:6px 0 0">
+      <tr><th>hb</th><th class="num">π回転する平面の数</th><th>固定される次元</th></tr>
+      <tr><td>4</td><td class="num">1</td><td>2次元</td></tr>
+      <tr><td>8</td><td class="num">2</td><td>4次元</td></tr>
+      <tr><td>1024</td><td class="num">256</td><td>512次元</td></tr>
+    </table>
+    <p class="cap">「回転」は学習された重み付けではなく、<b>直交変換（長さと角度を保つ混ぜ合わせ）</b>です。
+      hb=2 は鏡映（det=−1）なので使わず、hb=3 のHadamard行列は存在しません。</p>
+  </div>
+  <div class="pan" style="margin-top:8px">
+    <div class="figno">回転するのは K 軸だけ（行は混ぜない）</div>
+    <div style="display:grid;grid-template-columns:70px 1fr;gap:6px;align-items:center;font-size:11px;margin-top:6px">
+      <div style="color:var(--mut);text-align:right">Wの行 n=0</div>
+      <div style="display:flex;gap:2px">
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:rgba(110,168,254,.25);border:1px solid var(--c);border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:rgba(110,168,254,.25);border:1px solid var(--c);border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+      </div>
+      <div style="color:var(--mut);text-align:right">Wの行 n=1</div>
+      <div style="display:flex;gap:2px">
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:rgba(105,201,160,.25);border:1px solid var(--b);border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:rgba(105,201,160,.25);border:1px solid var(--b);border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+      </div>
+      <div style="color:var(--mut);text-align:right">Aの行 m</div>
+      <div style="display:flex;gap:2px">
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:rgba(227,179,65,.2);border:1px solid var(--d);border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:rgba(227,179,65,.2);border:1px solid var(--d);border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+        <div style="flex:1;height:18px;background:#1b2330;border:1px solid #2b3a52;border-radius:3px"></div>
+      </div>
+    </div>
+    <p class="cap">横方向が K です。<b>同じ列位置の hb 個のブロックを、W と A の両方で同じように回転</b>します。
+      トークン方向（M）や出力列方向（N）には混ぜません。1サブグループが「1行の hb 個」を担当します。</p>
+  </div>
+</div>
+
+<div class="note">
+  <b>回転の大きさのイメージ：</b>
+  <code>x → Hx</code> は各値を「ブロック内の全値の和・差の組み合わせ」に置き換えます。
+  非正規化の <code>H</code> では各成分が <code>√hb</code> 倍に育ちますが、
+  <code>1/√hb</code> は int8 スケールに畳み込まれるので追加のパスは不要です。
+</div>
+
+<div class="pan">
+  <div class="figno">コラム2 <span>なぜ値が均一になるのか：Hadamardの「核心」と統計的な保証</span></div>
+  <p style="margin-top:0"><b>結論から：</b>「値の大きさが均一になる」こと自体がHadamard理論の定義的な核心ではなく、
+    <b>直交性（<code>H<sup>T</sup>H = hb・I</code>）・全要素が ±1 で大きさが揃っていること・高速変換できること</b>
+    から出てくる重要な帰結です。Hadamard理論の核心はむしろ、
+    「±1要素で行が直交する行列」の存在と構成（最大行列式、Sylvester構成 <code>H<sub>2<sup>k</sup></sub> = H₂⊗…⊗H₂</code>、
+    バタフライ変換）にあります。ただし<b>どんなベクトルでも均一になるわけではなく</b>、条件と限界があります。</p>
+
+  <h3 style="margin-top:14px;color:var(--c)">① エネルギーは変えられないが、置き場所は変えられる</h3>
+  <p>正規化回転 <code>R = H/√n</code> は直交行列なので <code>||Rx||₂ = ||x||₂</code>。
+    二乗平均 RMS は不変で、全エネルギーも不変です。変えられるのは
+    「エネルギーがどの成分に集まるか」だけです。</p>
+  <p>スパイク <code>x = s・e<sub>1</sub> + 小さいノイズ</code> を考えると、0番目の成分だけ大きいベクトルに
+    <code>R</code> を掛けると、各成分に <code>s/√n</code> が均等に配られます（<code>H</code> の0列目が全部 +1 だから）。</p>
+  <div class="eq" style="font-size:14px;text-align:left;background:#14181f;border:1px solid var(--line);
+       border-radius:7px;padding:10px 14px;margin:10px 0">
+    回転前：amax ≈ s、RMS ≈ s/√n &nbsp;→&nbsp; amax/RMS ≈ <b>√n</b><br>
+    回転後：amax ≈ s/√n + ノイズ、RMS は同じ &nbsp;→&nbsp; amax/RMS ≈ <b>1</b>（ノイズが小さければ）
+  </div>
+  <p>n = 1024 なら、理論上は最大 √1024 = <b>32倍</b> まで改善し得ます。
+    実測の 14.4 → 3.1（約4.6倍）は、ノイズや複数スパイクの干渉があるためで、オーダーとしては整合的です。
+    放射線で言えば「尖っていた分布が、同じ面積のまま平らになる」イメージです。</p>
+
+  <h3 style="margin-top:14px;color:var(--c)">② 統計的に明らかになっていること：ランダム符号付きHadamardは「どんな固定ベクトルでも」均一に近づける</h3>
+  <p>Hadamard行列 <code>H</code> の前にランダムな ±1 の対角行列 <code>D</code> を掛けた
+    <code>R = H D/√n</code>（ランダム化Hadamard変換、RHT）を考えます。ベクトル <code>x</code> を固定したとき、
+    各成分は独立なRademacher符号の重み付き和になります。</p>
+  <div class="eq" style="font-size:15px">(R D x)<sub>j</sub> = (1/√n) Σ<sub>i</sub> ε<sub>i</sub> x<sub>i</sub></div>
+  <p>Hoeffdingの集中不等式と union bound から、</p>
+  <div class="eq" style="font-size:15px">P( amax(RDx) / RMS(RDx) &gt; u ) ≤ 2n・exp(−u²/2)</div>
+  <p>が<b>ベクトルのダイナミックレンジによらず</b>成り立ちます。つまり確率 <code>1−δ</code> 以上で</p>
+  <div class="eq" style="font-size:15px">amax/RMS ≤ √(2 ln(2n/δ)) = O(√log n)</div>
+  <p>です。n = 1024、δ = 0.01 なら約 4.95。実測の 3.1 はこの範囲に収まっています。
+    「スパイクが何個あっても、どんな固定ベクトルでも高確率で均一になる」というのが統計的な保証です。
+    これは中心極限定理・濃度現象の一種で、直交変換で座標が混ざると各成分が
+    「平均0・分散 <code>||x||²/n</code> のガウス分布」に近づくことに対応します。</p>
+
+  <h3 style="margin-top:14px;color:var(--c)">③ ただし万能ではない：反例とガウス分布</h3>
+  <ul>
+    <li><b>定数ベクトル：</b><code>x = [1,1,…,1]</code> に <code>H</code> を掛けると <code>[√n, 0, …, 0]</code> になり、
+      0番目（ブロック平均）に全エネルギーが集中して amax/RMS は <b>√n まで悪化</b>します。
+      H8の <code>ARC_H8_D</code> がランダム ±1 対角を入れるのは、この「平均が係数0に溜まる」のを防ぐためです。</li>
+    <li><b>ガウス分布：</b><code>x</code> が既に i.i.d. ガウスなら、直交変換しても分布は同じ（回転不変）。
+      ガウス的なベクトルの amax/RMS は平均的に <code>~√(2 ln n)</code>（n=1024で約3.7）で変わらず、
+      回転で得をするのは<b>スパイク・外れ値・重い裾</b>を持つベクトルです。
+      回転は「尖った分布をガウス的な床まで平らにする」のであって、その床を下回ることはできません。</li>
+    <li><b>決定的な最悪ケース：</b><code>|(Rx)<sub>j</sub>| ≤ ||x||<sub>1</sub>/√n</code> より
+      <code>amax/RMS ≤ √n</code> が一般の上限。Hadamard単体は最悪ケースを保証しないので、
+      実務ではランダム符号やハッシュで平均的に良くします。</li>
+  </ul>
+
+  <h3 style="margin-top:14px;color:var(--c)">④ 関連する理論・応用</h3>
+  <ul>
+    <li><b>不確定性原理・インコヒーレンス：</b><code>H/√n</code> の全要素の大きさは <code>1/√n</code> で、
+      標準基底とのコヒーレンスが最小（<code>1/√n</code>）。「スパースなものを全体に散らす」性質は、
+      圧縮センシングやJohnson–Lindenstrauss（FJLT）の基盤です。</li>
+    <li><b>通信のPAPR・クレストファクター低減：</b>Hadamard変換で信号のピーク対平均電力（訊電力比）を下げる手法があり、
+      本ページの <code>amax/RMS</code> はまさに同じ量です。</li>
+    <li><b>量子化・LLM：</b>外れ値を回転でならして低ビット化する手法（QuaRot / SpinQuant など）も同じ原理。
+      H8Rの「1スケールで済ませる」は、このクレストファクター低減をGEMMの高速化に直結させたものです。</li>
+  </ul>
+  <div class="cap">補足：Hoeffdingの不等式は各項が独立なRademacher符号の場合の標準的な結果です。
+    実エンジンでは符号をハッシュで固定しているため厳密な独立ではありませんが、経験的には同様に均一になります。</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="sec3"><span class="n">3</span>4×4の具体例で、データの置き方がどう変わるか</h2>
+
+<p>ここが本題です。<code>x = [10, 1, 1, 1]</code> のような「1個だけ大きいスパイク」を
+4×4の <code>H<sub>4</sub></code> で回転してみます。</p>
+
+<div class="pan">
+  <div class="figno">図5 <span>4要素の回転を1段ずつ計算する（x = [10, 1, 1, 1]）</span></div>
+  <table class="stg">
+    <tr>
+      <td>入力 x</td>
+      <td class="vec">[10, 1, 1, 1]</td>
+    </tr>
+    <tr>
+      <td>第1段（距離1）</td>
+      <td class="vec">
+        <span class="op">+</span>[10+1 = 11,&nbsp; 10−1 = 9]&nbsp;
+        <span class="op">+</span>[1+1 = 2,&nbsp; 1−1 = 0]<br>
+        → <b>[11, 9, 2, 0]</b>
+      </td>
+    </tr>
+    <tr>
+      <td>第2段（距離2）</td>
+      <td class="vec">
+        <span class="op">+</span>[11+2 = 13,&nbsp; 9+0 = 9]&nbsp;
+        <span class="op minus">−</span>[11−2 = 9,&nbsp; 9−0 = 9]<br>
+        → <b class="kB">[13, 9, 9, 9]</b>
+      </td>
+    </tr>
+  </table>
+  <div class="grid2" style="margin-top:8px">
+    <div>
+      <div class="cap" style="margin-top:0;color:var(--fg)"><b>回転前</b> x = [10, 1, 1, 1]</div>
+      <div class="bars4">
+        <div class="col"><div class="bar pre" style="height:100%"></div><div class="lab">10</div></div>
+        <div class="col"><div class="bar pre" style="height:10%"></div><div class="lab">1</div></div>
+        <div class="col"><div class="bar pre" style="height:10%"></div><div class="lab">1</div></div>
+        <div class="col"><div class="bar pre" style="height:10%"></div><div class="lab">1</div></div>
+      </div>
+      <div class="statline">
+        <span class="stat">amax <b>10</b></span>
+        <span class="stat">RMS <b>5.07</b></span>
+        <span class="stat">amax/RMS <b class="kA">1.97</b></span>
+      </div>
+    </div>
+    <div>
+      <div class="cap" style="margin-top:0;color:var(--fg)"><b>回転後</b> Hx = [13, 9, 9, 9]</div>
+      <div class="bars4">
+        <div class="col"><div class="bar post" style="height:100%"></div><div class="lab">13</div></div>
+        <div class="col"><div class="bar post" style="height:69.2%"></div><div class="lab">9</div></div>
+        <div class="col"><div class="bar post" style="height:69.2%"></div><div class="lab">9</div></div>
+        <div class="col"><div class="bar post" style="height:69.2%"></div><div class="lab">9</div></div>
+      </div>
+      <div class="statline">
+        <span class="stat">amax <b>13</b></span>
+        <span class="stat">RMS <b>10.15</b></span>
+        <span class="stat">amax/RMS <b class="kB">1.28</b></span>
+      </div>
+    </div>
+  </div>
+  <div class="cap"><b>ここが「置き方の変化」です。</b>
+    回転前は「0番目だけ10、残りは1」でしたが、回転後は<b>どの位置も 9〜13 の似た大きさ</b>になりました。
+    1個のスパイクのエネルギーが全位置に配られた、と言い換えられます。
+    なお、二乗和は 103 → 412 とちょうど4倍（= hb倍）になり、正規化した回転 <code>H/2</code> ならノルムはそのままです。</div>
+</div>
+
+<div class="grid2">
+  <div class="pan" style="margin-top:0">
+    <div class="figno">もう1つの例 <span>x = [12, -1, 0, 2]</span></div>
+    <table class="stg">
+      <tr><td>入力 x</td><td class="vec">[12, -1, 0, 2]</td></tr>
+      <tr><td>第1段</td><td class="vec">[11, 13, 2, -2]</td></tr>
+      <tr><td>第2段</td><td class="vec"><b class="kB">[13, 11, 9, 15]</b></td></tr>
+    </table>
+    <div class="statline">
+      <span class="stat">amax/RMS <b class="kA">1.97</b> → <b class="kB">1.23</b></span>
+    </div>
+    <p class="cap" style="margin-top:8px">このように、入力によっては「ほぼ同じ大きさ」に揃います。
+      実測（hb=1024、1行）では amax/RMS が <b>14.4 → 3.1</b> まで下がりました（原文 図1・表3）。</p>
+  </div>
+  <div class="pan" style="margin-top:0">
+    <div class="figno">置き方の変化をまとめると</div>
+    <ol style="margin:0 0 0 18px">
+      <li><b>位置の中身が変わる</b>：元の「0番目=10」はなくなり、各位置は全4値の和・差の組み合わせになる。</li>
+      <li><b>大きさの差が縮む</b>：スパイクが全体に配られるので、隣同士が似た大きさになる。
+        だから<b>1つのスケールを共有しても無理が出ない</b>。</li>
+      <li><b>逆変換は同じ操作</b>：<code>H² = hb・I</code> なので、戻すのも同じバタフライ。
+        ただし内積では A と W の両方を回転するので、<b>逆変換は不要</b>（積の中で相殺される）。</li>
+    </ol>
+  </div>
+</div>
+
+<h3>内積が変わらないことを数字で確認する</h3>
+<p>適当なベクトル <code>w = [2, -3, 1, 4]</code> を用意して、両側を回転してから内積を取ってみます。</p>
+
+<div class="pan">
+  <table class="stg">
+    <tr><td>x</td><td class="vec">[10, 1, 1, 1]</td></tr>
+    <tr><td>Hx</td><td class="vec">[13, 9, 9, 9]</td></tr>
+    <tr><td>w</td><td class="vec">[2, -3, 1, 4]</td></tr>
+    <tr><td>Hw</td><td class="vec">[2−3+1+4 = 4,&nbsp; 2+3+1−4 = 2,&nbsp; 2−3−1−4 = −6,&nbsp; 2+3−1+4 = 8] → <b>[4, 2, -6, 8]</b></td></tr>
+  </table>
+  <div class="grid2" style="margin-top:8px">
+    <div class="eq" style="margin:4px 0;font-size:15px">x・w = 10・2 + 1・(−3) + 1・1 + 1・4 = <b>22</b></div>
+    <div class="eq" style="margin:4px 0;font-size:15px">Hx・Hw = 13・4 + 9・2 + 9・(−6) + 9・8 = <b class="kB">88</b></div>
+  </div>
+  <div class="cap" style="text-align:center"><b>88 = 4 × 22 = hb × (x・w)</b>。
+    <code>(Hx)・(Hw) = hb・(x・w)</code> は一般的に成り立ちます（<code>H<sup>T</sup>H = hb・I</code> より）。
+    この <code>hb</code> 倍は int8 のスケールに吸収されるので、計算している値そのものは動きません。</div>
+</div>
+
+<div class="warn">
+  <b>変わるのは「丸め」だけ。</b>
+  Hadamard回転は重み付け（学習された変換）ではなく、直交変換による並べ替え・混ぜ合わせです。
+  入力と重みの<b>両方</b>に同じ回転を掛けるので、内積の答えは数学的に不変。
+  実際の差は、int8に丸めるときの誤差だけです。
+  回転で値のばらつきが抑えられるおかげで、その丸め誤差も小さくなります。
+</div>
+
+<div class="pan">
+  <div class="figno">図5b <span>4×4の数値例：量子化まで通すと「回転あり1スケール」が「回転なし2スライス」より高精度</span></div>
+  <div class="note" style="margin-top:4px">
+    <b>この図でやっていること：</b> <code>x・w</code> を直接計算する代わりに、
+    <code>x</code> と <code>w</code> に<b>同じアダマール回転行列</b>を掛けた
+    <code>Rx</code> と <code>Rw</code> の内積を計算し、元の <code>x・w</code> と精度を比べています。
+    <code>R</code> は直交行列なので <code>(Rx)・(Rw) = x・w</code> が厳密に成り立ち、
+    違いは int8 に丸めるときにだけ出ます。
+    表の「回転後の内積」は、回転後のベクトルを int8 に量子化してから内積を計算した値です
+    （回転なしの行は、量子化した <code>x</code> と <code>w</code> の内積）。
+  </div>
+  <p style="margin-top:0">入力ベクトル <code>x = [12, 0.8, -0.4, 0.2]</code>、重みベクトル
+    <code>w = [0.8, -1.5, 2.5, 1]</code> を使います。正規化した回転 <code>R = H<sub>4</sub>/2</code> で比べます。
+    ここでは <code>x</code>、<code>w</code> を<b>縦ベクトル（4×1）</b>とみなし、
+    <code>Rx = R・x</code> のように行列を左から掛けています（<code>(4×4)・(4×1) → 4×1</code>）。
+    GEMM では行ベクトル（1×K）として扱いますが、<code>H<sub>4</sub></code> は対称（<code>H<sup>T</sup> = H</code>）なので、
+    行ベクトルに右から掛けても（<code>(1×4)・(4×4) → 1×4</code>）同じ並びのベクトルになります。</p>
+  <table>
+    <tr><th>ベクトル</th><th>元の値</th><th>回転後 R x（正規化）</th><th>amax / RMS</th></tr>
+    <tr><td><code>x</code></td><td class="mono">[12, 0.8, -0.4, 0.2]</td>
+      <td class="mono">[6.3, 5.3, 6.5, 5.9]</td><td>1.99 → <b class="kB">1.08</b></td></tr>
+    <tr><td><code>w</code></td><td class="mono">[0.8, -1.5, 2.5, 1]</td>
+      <td class="mono">[1.4, 1.9, -2.1, 0.4]</td><td>1.57 → <b class="kB">1.32</b></td></tr>
+  </table>
+  <p class="cap" style="margin-top:0">回転前の <code>x</code> はスパイク 12 に他の値が 0.8 以下ですが、回転後は
+    <b>5.3〜6.5 のほぼ同じ大きさ</b>に揃います。内積は厳密には不変で、
+    <code>x・w = 7.6</code>、<code>Rx・Rw = 7.6</code>。
+    非正規化 <code>H<sub>4</sub></code> なら <code>Hx = [12.6, 10.6, 13, 11.8]</code>、
+    <code>Hw = [2.8, 3.8, -4.2, 0.8]</code>、<code>Hx・Hw = 30.4 = 4 × 7.6</code> です。</p>
+
+  <table>
+    <tr><th>方法</th><th>スケール数 / 行</th><th>int32 の部分和</th><th>float スケール適用</th>
+      <th>量子化後の内積</th><th>誤差（7.6との差）</th></tr>
+    <tr><td>回転なし・1スケール（K全体）</td><td>1</td><td>4193</td><td>1回</td>
+      <td class="mono">7.799</td><td class="kA">+0.199（+2.62%）</td></tr>
+    <tr><td>回転なし・2値ごとに1スケール</td><td>2</td><td>7620 と −12916（2個）</td><td>2回</td>
+      <td class="mono">7.703</td><td>+0.103（+1.36%）</td></tr>
+    <tr><td><b>回転あり（H<sub>4</sub>）・1スケール</b></td><td><b>1</b></td><td><b>9046（1個）</b></td><td><b>1回</b></td>
+      <td class="mono"><b class="kB">7.656</b></td><td><b class="kB">+0.056（+0.73%）</b></td></tr>
+  </table>
+
+  <div class="eq" style="font-size:13px;text-align:left;background:#14181f;border:1px solid var(--line);
+       border-radius:7px;padding:10px 14px;margin:10px 0">
+    <span class="kB">回転ありの計算</span><br>
+    step<sub>x</sub> = 6.5 / 127 = 0.051181,&nbsp; q<sub>x</sub> = [123, 104, 127, 115]<br>
+    step<sub>w</sub> = 2.1 / 127 = 0.016535,&nbsp; q<sub>w</sub> = [85, 115, −127, 24]<br>
+    int32和 = 123·85 + 104·115 + 127·(−127) + 115·24 = <b>9046</b><br>
+    内積 = 9046 × 0.051181 × 0.016535 = <b>7.656</b>
+  </div>
+
+  <div style="background:#14181f;border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:12px 0">
+    <div class="cap" style="margin-top:0;color:var(--fg)">
+      <b>実際の H8R では、量子化は「回転の後・GEMM の前」に行われる</b>
+      （図5bの「回転あり」の行と同じ順序）。
+    </div>
+    <div class="flow" style="margin-top:8px">
+      <div class="st">
+        <div class="t">入力（float）</div><div class="v">x, w</div>
+        <div class="s">w は GGUF のコード＋スケールを float に戻した値</div>
+      </div>
+      <div class="ar">→</div>
+      <div class="st rot">
+        <div class="t">① 回転</div><div class="v">Rx, Rw</div>
+        <div class="s">hb個ずつのFWHT（足し引きのみ）</div>
+      </div>
+      <div class="ar">→</div>
+      <div class="st q">
+        <div class="t">② int8量子化</div><div class="v">qx, qw</div>
+        <div class="s">回転後の amax から step を決め、丸める</div>
+      </div>
+      <div class="ar">→</div>
+      <div class="st">
+        <div class="t">③ GEMM</div><div class="v">int32 和</div>
+        <div class="s">DP4a / DPAS。K全体で1回</div>
+      </div>
+      <div class="ar">→</div>
+      <div class="st sc">
+        <div class="t">④ スケール</div><div class="v">× sA·sW</div>
+        <div class="s">float を1回掛けて出力</div>
+      </div>
+    </div>
+    <ol style="margin:10px 0 0 18px;font-size:13px">
+      <li><b>重み w（起動ごと・GPU）：</b>GGUF のコード＋スケールを float に戻し（段階1の損失はそのまま残る）、
+        hb ブロックで回転 → 回転後の行を int8 に量子化。スケールは列ごとに K 全体で1つ（<code>h8_col_[n]</code>）。
+        <b>量子化は起動時にVRAM内で行い、ディスクには保存しない</b>（起動のたびにやり直す）。</li>
+      <li><b>活性 x（トークンごと）：</b>前の演算（RMSNorm、attention 出力、SwiGLU など）が float で出力した直後に、
+        その場で回転して int8 に量子化。スケールはトークンごとに1つ（<code>sA[m]</code>）。
+        回転は <code>ARC_H8_NORM</code> などとして前の演算に融合される。</li>
+      <li><b>GEMM の中では量子化しない：</b>すでに int8 になった <code>qx</code> と <code>qw</code> を掛けて
+        int32 の和を取るだけ。その後に float スケールを1回掛ける。
+        出力は float のまま次の演算へ渡し、もう一度 int8 に量子化することはない。</li>
+    </ol>
+    <div class="cap">図5bの「回転あり」の行は、この①→②→③→④をそのまま4要素で計算したものです。
+      回転なしの行は①を飛ばし、元の <code>x, w</code> を直接 int8 に量子化して③④を行ったものに相当します。</div>
+  </div>
+
+  <div class="cap"><b>回転なしで1スケールにすると</b> <code>qx = [127, 8, −4, 2]</code>、
+    <code>qw = [41, −76, 127, 51]</code> となり、小さい 0.8・0.4・0.2 のコードが 2〜8 しか立ちません。
+    <b>回転ありなら全コードが 104〜127 とフルに使われ</b>、1回の int32 和＋1回の float 乗算で
+    誤差 0.73% に収まります。回転なしで同等の精度を出そうとするとスライスを細かくして
+    float 補正を増やす必要があります（上の表では2値ごと＝2回でも 1.36%）。
+    実際の K=4096〜16384 ではスライスが16/32個になり、この差がさらに開きます。</div>
+</div>
+
+<h3>体験デモ：64要素の列でスパイクを動かす</h3>
+<p>下のスライダーを動かすと、64個の値（ほぼ ±1.2 の乱数＋0番目に大きなスパイク）を
+<code>H<sub>64</sub></code> で回転し、int8に量子化して戻したときの誤差が変わります。</p>
+
+<div class="pan demo" id="demo">
+  <div class="figno">図6 <span>スパイクを大きくしていくと「回転＋1スケール」が有利になる</span></div>
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px">
+    <label for="spike" style="flex:1;min-width:240px">スパイクの大きさ：<b id="spikeVal" class="mono" style="font-size:15px">16</b>
+      <input type="range" id="spike" min="2" max="24" step="1" value="16">
+    </label>
+    <span class="cap" style="margin:0">乱数は固定シード。表示はすべてこのページのJSで計算しています。</span>
+  </div>
+  <div class="demowrap" style="margin-top:10px">
+    <div class="dcol">
+      <h4>回転前 x（64要素）</h4>
+      <div class="big"><span>amax = <b id="preAmax"></b></span><span>amax/RMS = <b id="preRatio"></b></span></div>
+      <svg id="svgPre" class="dsvg" viewBox="0 0 640 130" preserveAspectRatio="none"></svg>
+      <div class="striplabel" style="text-align:center">各パネル自身の最大値に合わせて高さを表示</div>
+    </div>
+    <div class="dcol">
+      <h4>回転後 y = H₆₄ x / √64</h4>
+      <div class="big"><span>amax = <b id="postAmax"></b></span><span>amax/RMS = <b id="postRatio"></b></span></div>
+      <svg id="svgPost" class="dsvg" viewBox="0 0 640 130" preserveAspectRatio="none"></svg>
+      <div class="striplabel" style="text-align:center">回転後の最大値は下がり、全要素が最大値に近づく</div>
+    </div>
+  </div>
+  <div class="metrics">
+    <div class="metric">
+      <div class="mt">回転なし・1スケール（K全体で1つ）</div>
+      <div class="mv" id="errOne"></div>
+    </div>
+    <div class="metric">
+      <div class="mt">回転なし・16個ごとスケール（4スライス）</div>
+      <div class="mv" id="errSlice"></div>
+    </div>
+    <div class="metric good">
+      <div class="mt">回転あり・1スケール（H8Rの考え方）</div>
+      <div class="mv" id="errRot"></div>
+    </div>
+  </div>
+  <div class="cap" style="margin-top:10px">値は「復元したベクトルのRMSE ÷ 元のRMS」の百分率（小さいほど良い）。
+    スパイクが小さいうちは16個ごとのスケールが有利ですが、スパイクが大きくなると
+    <b>回転＋1スケールが「回転なし＋4スケール」より誤差が小さくなります</b>。
+    回転の効果は「スケールを減らしても精度が落ちない」ことだと目で確認できます。
+    （実エンジンは hb = 256/512/1024 で、デモよりずっと大きなブロックを回転します。）</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="sec4"><span class="n">4</span>なぜ速くなるのか — 積の間に挟まる float 補正を消す</h2>
+
+<p>回転で値のばらつきが抑えられたので、<b>K全体で1つのスケール</b>（H8R、既定の形式）にできます。
+ここからが速度向上の本体です。比べるのは GEMM の内側のループです。</p>
+
+<div class="pan">
+  <div class="figno">図7 <span>内側ループの比較：int32の和の間に float 補正が入るか、最後に1回だけか</span></div>
+  <div class="tl">
+    <div class="tlrow">
+      <div class="tlt"><b>従来（W8 / Q8_0）</b>：16〜32要素ごとに int 和 → float スケールを掛けて足す、の繰り返し</div>
+      <div class="tlbar">
+        <div class="seg int" style="flex:1">int和</div><div class="seg flt" style="flex:0 0 44px">×scale</div>
+        <div class="seg int" style="flex:1">int和</div><div class="seg flt" style="flex:0 0 44px">×scale</div>
+        <div class="seg int" style="flex:1">int和</div><div class="seg flt" style="flex:0 0 44px">×scale</div>
+        <div class="seg int" style="flex:1">int和</div><div class="seg flt" style="flex:0 0 44px">×scale</div>
+        <div class="seg int" style="flex:.6">…</div><div class="seg flt" style="flex:0 0 30px">…</div>
+      </div>
+      <div class="cap" style="margin-top:3px">K の区切りごとに float の世界へ戻る。
+        K=18,000 なら出力1個あたり<b>約560〜1,100回</b>の float 補正。</div>
+    </div>
+    <div class="tlrow">
+      <div class="tlt"><b>H8R</b>：K全体を1回の int32 和にして、最後に float スケールを1回掛けるだけ</div>
+      <div class="tlbar">
+        <div class="seg rot" style="flex:0 0 120px">回転（生成時に融合）</div>
+        <div class="seg int" style="flex:1">K全体を int32 で和（DPAS / DP4a を連続発行）</div>
+        <div class="seg flt" style="flex:0 0 92px">×scale 1回</div>
+      </div>
+      <div class="cap" style="margin-top:3px">列スケール <code>h8_col_</code>（N個の float）× トークンスケールを
+        <b>エピローグで1回だけ</b>掛ける。整数ループの中に float は出てこない。</div>
+    </div>
+  </div>
+  <div class="cap">回転そのものは独立したパスにせず、<b>値を生成する場所に融合</b>しています
+    （<code>ARC_H8_NORM</code>, <code>ARC_H8_OUT</code>, <code>ARC_H8_SWI</code>, <code>ARC_H8_REUSE</code>, <code>ARC_H8_D</code>）。
+    回転を別パスにするとメモリ帯域で負けるためです。</div>
+</div>
+
+<h3>なぜ float 補正が高いのか</h3>
+<div class="grid2">
+  <div>
+    <ul style="margin-top:0">
+      <li>スケールは float なので、<b>int32 のアキュムレータに混ぜられません</b>。
+        区切りごとに整数のパイプラインから離れて、スケールを読み、float の乗算・加算をする必要があります。</li>
+      <li>W8 ではスケールと min の読み込み・補正が <b>DP4a と同程度の命令量</b>になることもあります。</li>
+      <li>補正が割り込むと、DPAS を<b>連続発行</b>できずパイプラインに泡ができます。</li>
+    </ul>
+  </div>
+  <div>
+    <div class="ok" style="margin-top:0">
+      <b>速くなったのは「積和を減らした」からではありません。</b>
+      積和の回数はほぼ同じ（むしろ回転の分が少し増える）。
+      消えたのは<b>積の間に挟まっていた float 補正とスケール読み</b>です。
+      だから「回転をほぼ無コストにする」実装（第6節）とセットで効きます。
+    </div>
+  </div>
+</div>
+
+<h3>補足：積和の「形」を揃えて比べる — ベクトル・行列・スカラー</h3>
+<p>「積和の回数が変わらない」と言うときの積和は、<b>int8同士の掛け算と足し算（MAC）</b>のことです。
+  回転の有無で<b>データの形（次元）は変わりません</b>。変わるのは、int32の部分和に
+  <b>floatスケールを何回・どの形で掛けるか</b>です。階層ごとに整理すると次のようになります。</p>
+
+<table>
+  <tr><th>階層</th><th>回転なし（W8 / Q8_0）</th><th>回転あり（H8R）</th></tr>
+  <tr><td><b>GEMM全体</b></td>
+    <td><code>A(M×K) ・ W<sup>T</sup>(K×N) → C(M×N)</code></td>
+    <td><b>同じ</b>。回転後もコードの形は A が M×K、W が N×K の int8</td></tr>
+  <tr><td><b>出力1要素 C[m,n]</b></td>
+    <td>行ベクトル <code>a<sub>m</sub>(1×K)</code> と列ベクトル <code>w<sub>n</sub>(K×1)</code> の内積
+      → <b>スカラー</b>（K個の積和）</td>
+    <td><b>同じ</b>。ただし中身は回転・再量子化後の int8 コード</td></tr>
+  <tr><td><b>内訳（スケールの区切り）</b></td>
+    <td><code>(1×S)・(S×1) → int32スカラー</code> を K/S 回。
+      各回の後に float スカラー <code>sA[m,g]・sW[n,g]</code> を掛けて足す</td>
+    <td><code>(1×K)・(K×1) → int32スカラー1個</code>。
+      最後に float スカラー <code>sA[m]・sW[n]</code> を<b>1回だけ</b>掛ける</td></tr>
+  <tr><td><b>DP4a 1命令</b>（1レーン）</td>
+    <td><code>(1×4)・(4×1) → int32スカラー1個</code>（4積和）</td><td><b>同じ</b></td></tr>
+  <tr><td><b>DPAS 1命令</b>（行列ユニット）</td>
+    <td><code>(8×32)・(32×16) → 8×16 の int32</code>（4,096積和）</td><td><b>同じ</b></td></tr>
+  <tr><td><b>回転の単位</b></td><td>なし</td>
+    <td>行ベクトルを <code>1×hb</code> に切り、<code>H<sub>hb</sub>(hb×hb)</code> を掛けて <code>1×hb</code> に。
+      中身は FWHT の足し引きだけ（掛け算なし）</td></tr>
+  <tr><td><b>スケール配列の形</b></td>
+    <td>A: <code>M×(K/S)</code>、W: <code>N×(K/S)</code> の float</td>
+    <td>H8R: A: <code>M×1</code>（トークンごと）、W: <code>N×1</code>（<code>h8_col_</code>）。
+      H8 は K/256 ごと</td></tr>
+</table>
+
+<div class="eq" style="font-size:14px;text-align:left;background:#14181f;border:1px solid var(--line);
+     border-radius:7px;padding:10px 14px;margin:10px 0">
+  <span class="kA">回転なし（S = 16 or 32）</span><br>
+  C[m,n] = Σ<sub>g=0</sub><sup>K/S−1</sup> ( sA[m,g] · sW[n,g] ) · [ Σ<sub>k∈g</sub> qA[m,k] · qW[n,k] ]<br><br>
+  <span class="kB">回転あり（H8R）</span><br>
+  C[m,n] = ( sA[m] · sW[n] ) · [ Σ<sub>k=0</sub><sup>K−1</sup> q̃A[m,k] · q̃W[n,k] ]<br>
+  <small>角かっこ [ … ] は int32 スカラー。q̃ は回転・再量子化後の int8 コード。</small>
+</div>
+
+<p><b>形のポイント：</b>どちらも出力1要素に対してやっていることは
+  「長さKの2つのベクトルの内積 → スカラー」で、その中身が
+  <b>K個の int8×int8 積和</b>です。回転ありでは内側の int32 スカラーが
+  <code>Hx・Hw = hb・(x・w)</code> の <code>hb</code> 倍になりますが、
+  A側・W側の両方のスケールに <code>1/√hb</code> が入っているので、掛け合わせると <code>1/hb</code> となり
+  ちょうど打ち消えます。</p>
+
+<div class="pan">
+  <div class="figno">図7b <span>スケールを掛ける単位の形：W8は「小さいベクトル×何回も」、H8Rは「行全体×1回」</span></div>
+  <div class="grid2">
+    <div>
+      <div class="cap" style="margin-top:0;color:var(--fg)"><b>回転なし W8</b>：1行（1×K）を S=16/32 ずつに分割</div>
+      <div style="display:flex;gap:3px;align-items:flex-end;margin-top:6px">
+        <div style="flex:1"><div style="height:18px;border:1px solid #2f6a52;background:rgba(105,201,160,.25);border-radius:3px"></div><div style="font-size:10px;color:var(--d);text-align:center">s</div></div>
+        <div style="flex:1"><div style="height:18px;border:1px solid #2f6a52;background:rgba(105,201,160,.25);border-radius:3px"></div><div style="font-size:10px;color:var(--d);text-align:center">s</div></div>
+        <div style="flex:1"><div style="height:18px;border:1px solid #2f6a52;background:rgba(105,201,160,.25);border-radius:3px"></div><div style="font-size:10px;color:var(--d);text-align:center">s</div></div>
+        <div style="flex:1"><div style="height:18px;border:1px solid #2f6a52;background:rgba(105,201,160,.25);border-radius:3px"></div><div style="font-size:10px;color:var(--d);text-align:center">s</div></div>
+        <div style="flex:1"><div style="height:18px;border:1px solid #2f6a52;background:rgba(105,201,160,.25);border-radius:3px"></div><div style="font-size:10px;color:var(--d);text-align:center">s</div></div>
+        <div style="flex:1"><div style="height:18px;border:1px solid #2f6a52;background:rgba(105,201,160,.25);border-radius:3px"></div><div style="font-size:10px;color:var(--d);text-align:center">s</div></div>
+        <div style="flex:1"><div style="height:18px;border:1px solid #2f6a52;background:rgba(105,201,160,.25);border-radius:3px"></div><div style="font-size:10px;color:var(--d);text-align:center">s</div></div>
+        <div style="flex:.6"><div style="height:18px;border:1px dashed #2f6a52;border-radius:3px;display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--mut)">…</div></div>
+      </div>
+      <div class="cap">部分内積は <b>1×S のベクトル同士 → スカラー</b>。そのたびに
+        <code>sA[m,g]・sW[n,g]</code>（スカラー）を掛ける。掛ける回数は <b>K/S 回</b>。</div>
+    </div>
+    <div>
+      <div class="cap" style="margin-top:0;color:var(--fg)"><b>回転あり H8R</b>：1行（1×K）を回転して int8 化、スケールは行に1つ</div>
+      <div style="display:flex;gap:3px;align-items:flex-end;margin-top:6px">
+        <div style="flex:1"><div style="height:18px;border:1px solid #2b4f7a;background:rgba(110,168,254,.25);border-radius:3px"></div></div>
+        <div style="flex:0 0 26px"><div style="height:18px;border:1px solid #8a6d2f;background:#211c12;border-radius:3px;display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--d)">s</div></div>
+      </div>
+      <div class="cap"><code>1×hb</code> のブロックに分けて回転（掛け算なし）した後、
+        部分内積は <b>1×K のベクトル同士 → スカラー1個</b>。掛けるスケールは
+        <code>sA[m]・sW[n]</code> の<b>1回だけ</b>。</div>
+    </div>
+  </div>
+  <div class="cap" style="border-top:1px solid var(--line);padding-top:8px;margin-top:10px">
+    <b>DPASのタイルで見ると：</b>入力は活性 <code>(8トークン × 32)</code> と重み <code>(32 × 16列)</code>、
+    出力は <code>8×16 の int32</code>。これは回転の有無で<b>同じ形</b>です。
+    スケールは「トークン側の列ベクトル <code>8×1</code>」と「出力列側の行ベクトル <code>1×16</code>」の
+    外積で <code>8×16 の float 行列</code>になり、W8 はこれを K/S 回、
+    H8R は最後に1回だけ適用します（DPAS 自体は 8×16×32 = 4,096積和を1命令で実行）。
+  </div>
+</div>
+
+<div class="note">
+  <b>回転で増える計算は「足し算」だけ：</b>重み1行あたり <code>(K/hb) × hb·log<sub>2</sub>hb = K·log<sub>2</sub>hb</code> 回の加減算
+  （hb=1024 なら K×10 回、掛け算は0回）。GEMM本体の <b>M×N×K 回の int8 積和は回転の有無で同じ</b>で、
+  浮動小数の補正が出力1個あたり K/S 回 → 1回に減る分が速度向上になります。
+  回転は入力生成時に融合されるので、独立したメモリパスにはなりません。
+</div>
+
+<h3>同じ int8 コードを読む2つの命令：DP4a と DPAS</h3>
+<table>
+  <tr><th></th><th>DP4a</th><th>DPAS（XMX）</th></tr>
+  <tr><td>実体</td><td>シェーダコアのベクトルALUを<b>1レーンが実行</b></td>
+    <td>シェーダが<b>発行</b>し、行列ユニット（XMX）が<b>実行</b></td></tr>
+  <tr><td>入力（活性）</td><td>32bitレジスタ = 4個の int8</td><td>8トークン行 × 32 int8</td></tr>
+  <tr><td>入力（重み）</td><td>32bitレジスタ = 4個の int8（各レーンが別列）</td><td>32 × 16 int8</td></tr>
+  <tr><td>処理</td><td>4積 + 3加算 + アキュムレータ</td><td>8×16出力 × 32深さ = <b>4,096積和</b></td></tr>
+  <tr><td>K / 命令</td><td class="num">4</td><td class="num">32</td></tr>
+  <tr><td>実測ピーク（Pro B60）</td><td>46.49 / 49.15 TOPS（95%）</td>
+    <td><b>196.36 / 196.61 TOPS（100%）= DP4a の 4.2倍</b></td></tr>
+  <tr><td>対応ハード</td><td>すべての Xe GPU</td><td>Xe2 / Xe3（Ultra 5 125H は行列ユニットなし）</td></tr>
+</table>
+<p class="cap" style="margin-top:0">両者は同じ H8R の int8 重みを読み、同じ int32 を書くので、
+  <b>精度の議論（第2〜3節）はどちらで動かすかに依存しません</b>。速度の違いだけが「1命令で何積できるか」の問題です。
+  int32 に収まる上限は <code>|sum| ≤ 127·127·K</code> より K ≈ 133,000。H8R のガードは <code>K ≤ 130,000</code> と <code>K/hb ≤ 32</code> です。</p>
+
+<div class="pan">
+  <div class="figno">図8 <span>1スケールにしたときの精度の代償（実測、dBは高いほど良い）</span></div>
+  <div class="dbbar"><div class="dl">回転なし・1スケール</div>
+    <div class="dtrack"><div class="dfill" style="width:78.2%"></div></div><div class="dv">39.1 dB</div></div>
+  <div class="dbbar"><div class="dl">回転なし・4スケール</div>
+    <div class="dtrack"><div class="dfill" style="width:84.4%"></div></div><div class="dv">42.2 dB</div></div>
+  <div class="dbbar"><div class="dl">回転あり・1スケール</div>
+    <div class="dtrack"><div class="dfill g" style="width:92.6%"></div></div><div class="dv">46.3 dB</div></div>
+  <div class="dbbar"><div class="dl">回転あり・4スケール</div>
+    <div class="dtrack"><div class="dfill g" style="width:95.4%"></div></div><div class="dv">47.7 dB</div></div>
+  <div class="cap">スケールを1つに減らす代償は、回転なしでは <b>3.1 dB</b>（42.2→39.1）、
+    回転ありでは <b>1.4 dB</b>（47.7→46.3）。
+    そして<b>「回転＋1スケール」46.3 dB は「回転なし＋4スケール」42.2 dB より高精度</b>です。</div>
+</div>
+
+<h3>実測の効果</h3>
+<table>
+  <tr><th>項目</th><th>回転なし・従来</th><th>H8（回転あり）</th></tr>
+  <tr><td>速度（Pro B60, 27B, prompt 512 / 4K / 16K）</td>
+    <td>615 / 766 / 706 tok/s</td>
+    <td><b class="kB">677 / 1,024 / 937 tok/s</b>（+10% / +34% / +33%）</td></tr>
+  <tr><td>精度（f32比 KL、小さいほど良い）</td>
+    <td>素の per-row int8 <b class="kA">0.038</b></td>
+    <td>回転＋1024ごと1スケール <b class="kB">0.00057</b></td></tr>
+  <tr><td>perplexity</td><td>6.2847</td><td>6.2851（ほぼ同等）</td></tr>
+  <tr><td>KL（上記速度測定時）</td><td>—</td><td>0.00154</td></tr>
+</table>
+<p class="cap" style="margin-top:0">速度測定は 2026-11-08 の実測値（要約メモ §4）。
+  <b>スケールを減らしたのに、誤差も小さい</b>のがポイントです。</p>
+
+<!-- ============================================================ -->
+<h2 id="sec5"><span class="n">5</span>データの置き方（メモリ・保存形式編）</h2>
+
+<p>第3節では「数値の分布」がどう変わるかを見ました。ここでは<b>保存形式・メモリ上の並び</b>が
+どう変わるかを見ます。回転する軸は K だけなので、データの並び順そのものは K 方向のままです。
+変わるのは<b>スケールをどこに何個持つか</b>です。</p>
+
+<table>
+  <tr><th>形式</th><th>スケール数 / 行</th><th>GEMMエピローグ</th></tr>
+  <tr><td>Q8_0</td><td>K / 32</td><td>32値ごとに float 乗加算＋スケール読み</td></tr>
+  <tr><td>W8（Q4_K等を再量子化）</td><td>K / 16 … K / 32 ＋ mins</td>
+    <td>スケールと min の読みが DP4a と同程度の命令量</td></tr>
+  <tr><td>H8（QTYPE 110）</td><td>K / 256</td><td>256値に1回</td></tr>
+  <tr><td><b>H8R（QTYPE 111, 既定）</b></td><td><b>1（K全体）</b></td>
+    <td><b>最後に1回だけ</b>。<code>h8_col_</code> は N 個の float</td></tr>
+</table>
+
+<div class="pan">
+  <div class="figno">図9 <span>1行（K方向）のメモリ配置のイメージ：スケールはどこにあるか</span></div>
+  <div class="striplabel" style="color:var(--fg)"><b>W8</b>（16値ごとにスケール。K=4096なら1行あたり256個の float）</div>
+  <div class="strip">
+    <div class="s">f32</div><div class="q"></div>
+    <div class="s">f32</div><div class="q"></div>
+    <div class="s">f32</div><div class="q"></div>
+    <div class="s">…</div>
+    <div class="q one" style="flex:.5">…</div>
+  </div>
+  <div class="striplabel" style="margin-top:10px;color:var(--fg)"><b>H8</b>（256値ごとにスケール。K=4096なら1行あたり16個の float）</div>
+  <div class="strip">
+    <div class="s">f32</div><div class="q rot"></div>
+    <div class="s">f32</div><div class="q rot"></div>
+    <div class="s">…</div>
+    <div class="q one" style="flex:.4">…</div>
+  </div>
+  <div class="striplabel" style="margin-top:10px;color:var(--fg)"><b>H8R</b>（K全体で1スケール。回転済み int8 が K 個続き、スケールは列ごとの別配列）</div>
+  <div class="strip">
+    <div class="q one">int8 コード（K全体、回転済み）</div>
+  </div>
+  <div class="strip" style="height:26px;margin-top:2px">
+    <div class="s" style="flex:0 0 54px;background:#16261f;border-color:#2f6a52;color:var(--b)">列scale</div>
+    <div class="q one" style="border-color:#2f6a52;background:#16261f;color:#9ed9bd;font-size:11px">
+      h8_col_[0..N-1]（出力列ごとに K 全体で1つの f32）＋ トークンごとに1つの f32
+    </div>
+  </div>
+  <div class="cap">灰色の <code>f32</code> がスケール、緑が int8 コード、青が回転済み int8。
+    K=4096 の1行で比べると、<b>256個 → 16個 → 1個</b>。読み込むスケールの数が桁違いに減ります。</div>
+</div>
+
+<div class="ok">
+  <b>回転ブロック hb は、元の量子化スライス幅（16/32）と同じでなくてよい：</b>
+  回転は「同じスケールの int8 コード」に直接掛けているのではなく、
+  <b>元のスライスのスケールを掛けて float に戻した値</b>に掛けています。
+  だから 16/32 値ごとに異なる amax を持つスライスを、256/512/1024 値の hb ブロックにまとめて回転できます。
+  <table>
+    <tr><th>段階</th><th>単位</th><th>何を持つか</th></tr>
+    <tr><td>元の量子化（GGUF / W8）</td><td>S = 16 or 32 値</td>
+      <td>int8コード＋そのスライス固有のスケール（非対称形式は min も）</td></tr>
+    <tr><td>回転（H8 / H8R）</td><td>hb = 256 / 512 / 1024 値</td>
+      <td>各スライスを復元した float 値を <code>H<sub>hb</sub></code> で回転（FWHT の足し引き）</td></tr>
+    <tr><td>新しい量子化</td><td>H8：256値ごと、H8R：列あたりK全体</td>
+      <td>回転後の amax から決めた int8コード＋新しいスケール（H8Rはトークンスケールも）</td></tr>
+  </table>
+  <p style="margin-bottom:0">もし生の int8 コード <code>q</code> を直接 hb 個混ぜるなら、
+    スケールが揃っている範囲に限るか、要素ごとにスケールを掛けた <code>H·diag(s)</code> を使う必要があります。
+    異なるスケールのコードをそのまま混ぜると数学的に誤りです。
+    H8が hb をスライスより大きく取れるのは、いったん float に戻してから回転し、
+    回転後にまとめて再量子化しているからです。hb を大きくするほど平坦化の効果が強く、
+    「スケールを減らす」目的に直結します。</p>
+</div>
+
+<h3>重みが通る4段階 — 情報を失うのは第1段階だけ</h3>
+<table>
+  <tr><th>段階</th><th>何が起きるか</th><th>重みの意味は変わる？</th></tr>
+  <tr><td><b>1. GGUF が作られた時</b><br><span class="cap">エンジン以前、1回</span></td>
+    <td>学習済み float → 型のコード＋スケール（Q4_K/Q6_K/Q8_0 など。4/5/6bitが中心、スケールは階層的）
+      量子化の損失はここで永久に確定</td>
+    <td><b class="kA">ここで失われる（取り戻せない）</b></td></tr>
+  <tr><td><b>2. 初回起動で <code>.experts</code> を書く</b><br><span class="cap">GGUFごとに1回、CPU</span></td>
+    <td>expert 行を GPU の生形式へ移動。スーパーブロックを8バイト、レコードを4KBにパディング</td>
+    <td>いいえ（バイト移動のみ。消しても再構築コストだけで精度は無傷）</td></tr>
+  <tr><td><b>3. 起動ごと（GPU、VRAM内）</b></td>
+    <td>生行を int8 に拡張＋hbブロックで回転＋列あたり1つの f32。
+      <b>ディスクには書かない</b></td>
+    <td>正確な ±1 混合＋列 step への丸め（損失チャネル(b)の2回目で最小）</td></tr>
+  <tr><td><b>4. GEMM ごと（GPU）</b></td>
+    <td>DP4a / DPAS で int32 和、K≈133,000 まで厳密、エピローグで1回の float 補正</td>
+    <td>いいえ（答えは動かない）</td></tr>
+</table>
+
+<div class="warn">
+  <b>回転済みの重みはファイルに保存されていません。</b>
+  起動のたびに段階3の「int8拡張＋回転＋列スケール」を計算し直します。
+  「回転済み重みをディスクに保存する」「experts ファイルに H8R 型を追加する」は<b>未実装</b>としてレビューに挙がっています。
+  <code>h8r_warm.npy</code> / <code>h8r_verify.txt</code> はどのコードも読み書きしない計測の残骸です。
+</div>
+
+<div class="grid2">
+  <div class="pan" style="margin-top:0">
+    <div class="figno">回転前の ±1 対角が必要な理由（<code>ARC_H8_D</code>）</div>
+    <p style="margin-top:0">FWHT の係数0は<b>ブロック平均</b>です。
+      平均が大きい行ではその値が係数0に溜まり、<code>amax</code> を押し上げて「1行1スケール」を壊します。</p>
+    <p><code>ARC_H8_D=1</code> はハッシュで符号を散らす<b>ランダム ±1 の対角行列</b>を回転の前後に掛けます。</p>
+    <p class="cap" style="margin-bottom:0">実測: ブロック平均が0から遠い型（Q4_K/Q5_K/Q2_0）では、これがないと H8 の誤差が
+      <b>12〜30倍</b>に増える一方、W8 GEMM は 3倍未満（<code>CHANGELOG.md:2118-2130</code>）。</p>
+  </div>
+  <div class="pan" style="margin-top:0">
+    <div class="figno">回転の融合先（別パスを作らない）</div>
+    <ul style="margin-top:0;margin-bottom:0">
+      <li><code>ARC_H8_NORM</code>：RMSNorm と融合</li>
+      <li><code>ARC_H8_OUT</code>：DeltaNet / attention 出力と融合</li>
+      <li><code>ARC_H8_SWI</code>：SwiGLU（up GEMM の f32 出力から）</li>
+      <li><code>ARC_H8_REUSE</code>：入力の回転を共有</li>
+      <li><code>ARC_H8_D</code>：変換前にランダム ±1 対角</li>
+    </ul>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="sec6"><span class="n">6</span>精度・限界・実装の小ネタ</h2>
+
+<h3>同じ操作で精度も上がる</h3>
+<div class="grid2">
+  <div>
+    <ul style="margin-top:0">
+      <li>回転前は、スライス最大値の17%の値が8ビットのうち約<b>5.5ビット</b>しか使えませんでした。
+        回転後はブロック内の値が最大値に近づくので、<b>8ビットをフルに使える</b>ようになります。</li>
+      <li>実測の精度は f32 比 KL で <b class="kA">0.038</b>（素の per-row int8）→
+        <b class="kB">0.00057</b>（回転＋1024ごと1スケール）。perplexity は 6.2847 → 6.2851 でほぼ同等。</li>
+      <li>「少ないスケールで、しかも誤差が小さい」——回転は<b>量子化の損失そのものを取り戻すのではなく</b>、
+        2回目の丸め（段階3）をほぼ無コストにします。</li>
+    </ul>
+  </div>
+  <div class="pan" style="margin-top:0">
+    <div class="figno">ビットの使い方のイメージ</div>
+    <table style="margin:4px 0 0">
+      <tr><th></th><th>スライス最大値</th><th>典型的な値</th></tr>
+      <tr><td>回転前</td><td>8 bit</td><td class="kA">約5.5 bit（17%の値）</td></tr>
+      <tr><td>回転後</td><td>8 bit</td><td class="kB">ほぼ8 bit</td></tr>
+    </table>
+    <p class="cap" style="margin-bottom:0">ブロック全体で見ると amax/RMS が 14.4 → 3.1 に下がり、
+      <code>SNR ∝ (127·RMS/amax)²</code> が改善します。</p>
+  </div>
+</div>
+
+<h3>適用できない・効きにくい場面</h3>
+<table>
+  <tr><th>項目</th><th>内容</th></tr>
+  <tr><td>int32 の上限</td>
+    <td><code>K ≤ 130,000</code> かつ <code>K/hb ≤ 32</code>。
+      <code>|sum| ≤ 127·127·K</code> が int32 に収まるのが K ≈ 133,000 まで。</td></tr>
+  <tr><td>生成（M=1, GEMV）</td>
+    <td>帯域律速なので H8 は走らせない。MoE は<b>−0.8%</b> で除外。</td></tr>
+  <tr><td>エピローグがボトルネックでない所</td>
+    <td>iGPU 初回: GEMM 25.5 vs 25.7 s（変化なし）、回転に 6.7 s、<b>136 → 111 tok/s</b> と負ける。</td></tr>
+  <tr><td>回転自体のレジスタ・spill</td>
+    <td>Xe-LP は hb=1024 で spill（<code>h8r_act</code> 350 scratch messages）→ 無効化。
+      Alchemist は <code>ROT_BYVAL</code> / <code>H8N_FORM=2</code> で0に。</td></tr>
+  <tr><td>命令セット</td>
+    <td>DP4a はすべての Xe GPU。DPAS は Xe2 / Xe3（<code>-DXMX</code>）。
+      Ultra 5 125H は行列ユニットなしで DP4a のみ。</td></tr>
+  <tr><td>hb の選び方</td>
+    <td><b>K を割り切る「1024以下の最大の2の冪」（最低256）</b>を選び、hb ごとにカーネルをビルド。
+      K=4096 や 16384 なら hb=1024。hb=1024 は10段（6段レジスタ内＋4段レーン間）。</td></tr>
+</table>
+
+<div class="pan">
+  <div class="figno">コラム <span>H8とH8Rの役割、そしてH8の方が精度が下がることがある理由</span></div>
+  <p style="margin-top:0">既定は<b>H8R（QTYPE 111、列あたりK全体で1スケール＋トークンスケール）</b>です。
+  <b>H8（QTYPE 110、256値に1スケール）</b>は <code>ARC_H8_SB=1</code> で選ぶ旧来のper-256形式で、主に次のために残っています。</p>
+  <ul>
+    <li><b>長いKへの退避：</b>H8RはK全体を1つのint32和にするため <code>K/hb ≤ 32</code> かつ <code>K ≤ 130,000</code> の制約があります。
+      H8は256値ごとにfloatへ戻すのでこの制約がなく、<code>ARC_H8_SB=1</code> で長いKでもHadamard回転を使えます。</li>
+    <li><b>比較・回帰確認：</b>H8RとのA/B測定や、per-256形式の回帰テストの基準として使われます。</li>
+  </ul>
+
+  <table>
+    <tr><th></th><th>H8（QTYPE 110）</th><th>H8R（QTYPE 111、既定）</th></tr>
+    <tr><td>重み・活性のスケール</td><td><b>256値ごと</b>（K/256個）</td><td><b>列・トークンごとにK全体で1つ</b>（N個＋M個）</td></tr>
+    <tr><td>GEMM内のfloat補正</td><td>256値ごとに1回（K/256回）</td><td>最後に1回だけ</td></tr>
+    <tr><td>活性の回転元</td><td>すでにint8に量子化された形（<code>aq_</code>）を回転</td><td>Qwen denseでは<b>最初の丸め前のf32</b>を回転（<code>h8_float()</code>。Gemma/Flash Nextなどはint8形を回転）</td></tr>
+    <tr><td>int32和の制約</td><td>256値ごとに区切るのでK全体の上限なし</td><td><code>K/hb ≤ 32</code>、<code>K ≤ 130,000</code></td></tr>
+  </table>
+
+  <p style="margin-bottom:4px"><b>なぜH8の方が精度が下がることがあるのか</b></p>
+  <ul>
+    <li><b>① 活性の二重丸め（主な理由）：</b>H8は、
+      (a) norm/量子化カーネルが活性を<b>int8＋スケールに丸める</b> →
+      (b) そのint8形をHadamard回転して<b>さらにint8に丸める</b>、という2回のint8丸めになります。
+      一方H8Rは、Qwen denseでは<b>f32のコピーを回転してから1回だけint8に丸めます</b>（<code>engine_h8.h</code> の <code>h8_float()</code>、<code>quant_store16</code> が残すf32コピー）。
+      最初の丸めで失われた小さい値は回転しても戻らないため、H8の方が誤差が積み上がりやすくなります。
+      （GemmaやFlash NextはH8Rもint8形から回転するので、この差は小さくなります。）</li>
+    <li><b>② float補正の回数：</b>H8は256値ごとに <code>sA_s × sW_s × 部分和</code> をfloatで足し込みます（K/256回）。
+      H8RはK全体を1つのint32和にしてから <code>sA × sW × D</code> を1回掛けるだけです。
+      量子化誤差に比べれば小さいですが、f32の丸めが入る回数はH8の方が多くなります。</li>
+    <li><b>③ 重みの経路：</b>H8はW8の中間形を作ってから回転する経路（<code>decode_w8</code> → <code>h8_weights</code>）を通ります。
+      H8Rには生の行から<b>デコードと回転を1パスで行う</b> <code>h8r_decode</code> があり、メモリ帯域と時間は節約できます。
+      ただし対応する型では値が2パスとbit-for-bit同じになるので、<b>この点は主に速度・メモリの差</b>で、精度差の主因ではありません
+      （Q2_K/Q4_K/Q5_Kのような再量子化型はH8Rも2パスを残します）。</li>
+    <li><b>④ 逆方向の注意（H8Rが弱い場合）：</b>スケール粒度だけを見ればH8の256値ごとの方が細かく、純粋な量子化誤差はH8の方が小さいはずです。
+      実際、FWHTの係数0は<b>ブロック平均</b>なので、平均が0から大きくずれたブロック（Q4_K/Q5_K/Q2_0など）では、
+      H8Rの「K全体で1スケール」が平均のスパイクに引きずられてamaxが大きくなり、誤差が12〜30倍に増えることがあります。
+      H8のper-256スケールはこのスパイクを256値の中に閉じ込められるため、<b>そういう場合はH8の方が精度が良い</b>こともあります。</li>
+  </ul>
+  <div class="cap">まとめると、H8はスケールが細かいので純粋な量子化誤差だけなら有利ですが、
+  H8は「int8に丸めてから回転し、もう一度int8に丸める」二重丸めになりやすく、H8Rは「f32から回転して1回だけ丸める」ため、
+  実際のモデルではH8Rの方が精度が良くなることがあります。一方、平均が大きく0からずれたブロックではH8Rの1スケールが弱く、H8が勝つ場合もあります。
+  「H8は常にH8Rより不正確」ではなく、<b>スケール粒度・丸め回数・活性の回転元のトレードオフ</b>と理解するのが正確です。</div>
+</div>
+
+<div class="warn">
+  <b>よくある誤解</b>
+  <ul style="margin-bottom:0">
+    <li>「回転で値が変わるから答えが変わる」→ No。直交変換で内積は厳密に不変。変わるのは丸めだけ。</li>
+    <li>「回転後は amax が上がるから精度が落ちる」→ No。非正規化 H では全体が √hb 倍になるだけで、
+      比 <code>amax/RMS</code> は下がる。見るべきは比です。</li>
+    <li>「回転は学習された重み付け」→ No。±1 の並べ替え・混ぜ合わせで、学習パラメータはありません。</li>
+    <li>「回転で GGUF の量子化損失を取り戻せる」→ No。段階1の損失は永久。回転が薄めるのは段階3の丸めです。</li>
+  </ul>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="sec7"><span class="n">7</span>まとめ・用語集・原文との対応</h2>
+
+<div class="ok">
+  <b>3行でまとめると</b>
+  <ol style="margin-bottom:0">
+    <li><b>Hadamard回転は直交変換なので内積を厳密に保つ</b>（<code>(Hx)·(Hw) = hb·(x·w)</code>）。変わるのは丸めだけ。</li>
+    <li><b>回転で行のばらつきを抑える</b>（amax/RMS 14.4→3.1）と、K全体で1スケールにできる。
+      その結果 <b>int32の整数和1回＋最後のfloat乗算1回</b>になり、DPASを連続発行できる。これが速度向上の本体。</li>
+    <li><b>同じ操作で精度も上がる</b>（KL 0.038→0.00057）。損失は GGUF 作成時に確定し、
+      回転はその損失を「再計算で薄める」仕組み。回転済み重みは保存されず毎回作り直される点が残課題。</li>
+  </ol>
+</div>
+
+<h3>用語集</h3>
+<table>
+  <tr><th>名前</th><th>意味</th></tr>
+  <tr><td><b>H</b></td><td>非正規化 Sylvester Walsh-Hadamard 行列。hb×hb、要素 <code>(-1)^popcount(i&amp;j)</code>、行が直交、<code>H<sup>T</sup>H = hb·I</code></td></tr>
+  <tr><td><b>hb</b>（Hadamard Block）</td><td>1回の回転が覆う値の数＝H の一辺。例では4、エンジンでは 256/512/1024。1サブグループが1行の hb 個を担当</td></tr>
+  <tr><td><b>FWHT / バタフライ</b></td><td>Hadamard回転を足し引きだけで計算する手順。段ごとにペアの距離が2倍になる</td></tr>
+  <tr><td><b>R = H/√hb</b></td><td>正規化した直交行列（回転行列）。<code>R² = I</code> なので1回は180°回転。hb=2 は鏡映で使わない</td></tr>
+  <tr><td><b>amax</b></td><td>グループの絶対最大値 <code>max|x|</code>。共有スケールはこれを int8 の ±127 に合わせる</td></tr>
+  <tr><td><b>step（= scale）</b></td><td>量子化で割り、復元で掛ける同じ数。基本的に <code>amax/127</code>。エンジンは <code>1/√hb</code> をスケールに畳み込む</td></tr>
+  <tr><td><b>H8 / H8R</b></td><td>QTYPE 110（256値に1スケール、<code>ARC_H8_SB=1</code> の互換・比較用）/ QTYPE 111（既定、列あたりK全体で1スケール＋トークンスケール）</td></tr>
+  <tr><td><b>DP4a / DPAS</b></td><td>int8 の積和命令。DP4a は1レーンで4積、DPAS は行列ユニットで 8×16×32＝4,096積和</td></tr>
+  <tr><td><b>h8_col_</b></td><td>H8R の列スケール配列（N個の float）。出力列ごとにK全体で1つのスケール</td></tr>
+  <tr><td><b>ARC_H8_D</b></td><td>回転前のランダム ±1 対角。ブロック平均が係数0に溜まって amax を押し上げるのを防ぐ</td></tr>
+</table>
+
+<h3>要約メモ・原文の図表との対応</h3>
+<table>
+  <tr><th>このページ</th><th>内容</th><th>原文（h8-hadamard-figures.html）</th></tr>
+  <tr><td>図1・図2</td><td>スライス共有の代償、ビットの階段</td><td>表10、図3左</td></tr>
+  <tr><td>コラム</td><td>丸め誤差 Δ²/12 の導出と統計的仮定</td><td>—（このページで追加）</td></tr>
+  <tr><td>コラム</td><td>B60のint8 DPAS命令の入出力形状・データ型、回転と命令数の関係</td><td>—（このページで追加）</td></tr>
+  <tr><td>コラム</td><td>Hadamard変換と離散フーリエ変換（DFT）の関係</td><td>—（このページで追加）</td></tr>
+  <tr><td>コラム</td><td>Google TurboQuantはHadamard回転を使っているか（論文は密なランダム回転、実装はランダム符号付きHadamardのことが多い）</td><td>—（このページで追加）</td></tr>
+  <tr><td>コラム</td><td>H8とH8Rの役割と精度差（H8の二重丸め、H8Rの1スケールの弱点）</td><td>—（このページで追加）</td></tr>
+  <tr><td>冒頭</td><td>GEMM 1回のデータの流れ（型と丸めの位置）、行列・スケール・Dのサイズと個数</td><td>—（このページで追加）</td></tr>
+  <tr><td>図3・図4</td><td>hb=4 の H、バタフライ、回転の意味</td><td>図2、表4、表A、表B、図5</td></tr>
+  <tr><td>図5・図5b</td><td>4×4の具体例、amax/RMS の改善、量子化まで通した数値比較</td><td>図1、表3</td></tr>
+  <tr><td>図6</td><td>64要素のスパイク実験</td><td>—（このページで追加）</td></tr>
+  <tr><td>図7</td><td>ループ前後、float補正の位置</td><td>図7、表7、図6、表6</td></tr>
+  <tr><td>図8</td><td>1スケールの代償（dB）</td><td>図3、表5、図4</td></tr>
+  <tr><td>図9</td><td>W8 / H8 / H8R のメモリ配置、4段階</td><td>図8、図9、表8〜11</td></tr>
+  <tr><td>第8章</td><td>実 GGUF の amax・q 集計（F:\hf の 9 ファイル）</td><td>—（このページで追加）</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="sec8"><span class="n">8</span>実データ検証：F:\hf の GGUF を集計した amax と q の分布</h2>
+
+<p>
+  説明の前提を確かめるため、実際の GGUF ファイル（Qwen3.5-4B、Qwen4-35B-A3B、Qwen3.8-Flash-Next、
+  Inkling-2-Mini、DeepSeek-V4.1-Flash、gemma-4-12b など 9 本）を mmap で開き、型ごとに最大 200 万値を
+  ブロック単位でランダムサンプリングして、復元値ベースで <b>32 値ごとの amax・RMS</b> と
+  <b>生の量子化コード q</b> を集計しました（スクリプト: <code>analyze_gguf_q_amax.py</code>）。
+</p>
+
+<div class="warn">
+  <b>結論（先に）</b>
+  <ul style="margin-bottom:0">
+    <li><b>amax の絶対値に普遍的な分布はない。</b>テンソル種別・層で中央値が 0.02〜0.5 と 1 桁以上変わる。
+      一方で<b>比 amax/RMS は型を問わずほぼ 2.2〜2.4 に集中</b>し、ブロックを大きくすると
+      32→256→1024 で 2.3→3.1→3.6 へ増える（最大は約 14）。</li>
+    <li><b>Q8_0 の int8 q は「ほとんど0」ではない。</b>ゼロは約 0.8%、|q| の中央値は 36、
+      平均 |q| は約 43、|q|≥64 が約 25%、±127 に張り付くのが約 3.2%。ほぼ一様に近い密な分布です。</li>
+    <li>「0が存在しない」のは IQ4_XS / IQ4_NL の非一様テーブルや低ビットコードの話。
+      Q8_0・H8/H8R は通常の符号付き int8 で、0 は普通に現れます。</li>
+  </ul>
+</div>
+
+<h3>8.1 型別の amax/RMS（32値ブロック、復元値ベース）</h3>
+<table>
+  <tr><th>モデル</th><th>型</th><th>amax 中央値（絶対値）</th><th>amax/RMS<br>p5 / p50 / p95 / p99</th><th>値が厳密に0</th></tr>
+  <tr><td>Qwen4-35B-A3B</td><td>Q8_0</td><td>0.475</td><td>1.90 / 2.34 / 3.07 / 3.51</td><td>0.8%</td></tr>
+  <tr><td>Qwen3.8-Flash-Next</td><td>Q8_0</td><td>0.0286</td><td>1.90 / 2.35 / 3.06 / 3.44</td><td>0.7%</td></tr>
+  <tr><td>Qwen3.5-4B</td><td>Q8_0</td><td>0.0286</td><td>1.92 / 2.36 / 3.07 / 3.43</td><td>0.8%</td></tr>
+  <tr><td>Qwen3.5-4B</td><td>Q4_K</td><td>0.0260</td><td>1.87 / 2.31 / 3.01 / 3.38</td><td>0%（オフセット付き）</td></tr>
+  <tr><td>Qwen3.5-4B</td><td>Q5_K</td><td>0.0221</td><td>1.89 / 2.33 / 3.01 / 3.38</td><td>0%</td></tr>
+  <tr><td>Qwen3.5-4B</td><td>Q6_K</td><td>0.0268</td><td>1.91 / 2.36 / 3.12 / 3.55</td><td>2.7%</td></tr>
+  <tr><td>Qwen4-35B UD-IQ4_XS</td><td>IQ4_XS</td><td>0.0625</td><td>1.89 / 2.36 / 3.14 / 3.63</td><td>0%（テーブルに0なし）</td></tr>
+  <tr><td>Qwen4-35B UD-IQ4_XS</td><td>Q8_0</td><td>0.0630</td><td>1.97 / 2.54 / 3.83 / 4.74</td><td>1.0%</td></tr>
+  <tr><td>gemma-4-12b QAT</td><td>Q4_0</td><td>0.0284</td><td>1.78 / 2.19 / 2.92 / 3.46</td><td>11.8%</td></tr>
+  <tr><td>DeepSeek-V4.1-Flash</td><td>MXFP4</td><td>0.0938</td><td>1.80 / 2.33 / 2.98 / 3.42</td><td>11.6%</td></tr>
+  <tr><td>DeepSeek-V4.1-Flash</td><td>MXFP8</td><td>2.0</td><td>1.89 / 2.32 / 3.01 / 3.36</td><td>0%</td></tr>
+  <tr><td>Inkling-2-Mini</td><td>NVFP4（生値）</td><td>672（※）</td><td>1.88 / 2.34 / 3.08 / 3.48</td><td>6.9%（コード0/8）</td></tr>
+</table>
+<p class="cap">
+  ※ NVFP4 は Inkling の専門家ごとの外部スケール <code>blk.N.ffn_*_exps.scale</code>（約 1e-4）を別に持つため、
+  生の復元値は 3桁大きい。スケール適用後は 0.03 前後になる。<br>
+  同じ Q8_0 でも、Qwen4-35B 内では絶対 amax の中央値が embedding 0.56、shared FFN 0.30、attention 0.092、
+  expert FFN 0.063 と約 9 倍開くが、amax/RMS の中央値は 2.33〜2.57 に収まる。絶対値はテンソル依存、
+  比はほぼ普遍的、というのが実データの姿です。
+</p>
+
+<h3>8.2 ブロック幅と amax/RMS の関係（H8 の hb=256 の根拠）</h3>
+<table>
+  <tr><th>型</th><th>32値</th><th>256値</th><th>1024値</th><th>1024値の p99 / 最大</th></tr>
+  <tr><td>Q8_0（Qwen4-35B）</td><td>2.35</td><td>3.12</td><td>3.61</td><td>7.19 / 9.61</td></tr>
+  <tr><td>Q4_K（Qwen3.5-4B）</td><td>2.32</td><td>3.03</td><td>3.48</td><td>6.00 / 8.34</td></tr>
+  <tr><td>Q6_K（Qwen3.5-4B）</td><td>2.36</td><td>3.10</td><td>3.62</td><td>6.47 / 9.14</td></tr>
+  <tr><td>IQ4_XS（Qwen4-35B UD）</td><td>2.36</td><td>3.15</td><td>3.65</td><td>7.79 / 13.97</td></tr>
+</table>
+<p class="cap">
+  1024 チャンクで稀に 14 前後まで跳ねる（IQ4_XS の最大 13.97）。回転前の重みを 1024 幅で1スケールに
+  まとめようとすると、この裾がスケールを押し上げる。H8 が hb=256 で amax/RMS 約 3.1 に抑えているのは、
+  この実測傾向と整合します。
+</p>
+
+<h3>8.3 q コードの分布（Q8_0 は密、低ビットはコードの意味が違う）</h3>
+<table>
+  <tr><th>指標（Q8_0 の int8 q）</th><th>実測値</th></tr>
+  <tr><td>q = 0 の割合</td><td>0.7〜1.0%</td></tr>
+  <tr><td>|q| ≤ 1 / ≤ 4 / ≤ 8 / ≤ 16</td><td>2.3% / 6.8% / 12.7% / 24.4%（UD系はやや大）</td></tr>
+  <tr><td>|q| の中央値 / 平均</td><td>36 / 43.5</td></tr>
+  <tr><td>|q| ≥ 64 / ≥ 100 / = 127</td><td>24.7% / 8.1% / 3.2%</td></tr>
+  <tr><td>|q| のヒストグラム（0-15,16-31,…,112-127）</td><td>22.9%, 21.4%, 17.6%, 13.2%, 9.4%, 6.2%, 3.9%, 5.4%</td></tr>
+  <tr><td>32値ブロック内で最大1値が担うエネルギーの平均</td><td>18.4%（一様なら 3.1%）</td></tr>
+  <tr><td>上位4値のエネルギーshareの平均</td><td>48.8%（一様なら 12.5%）</td></tr>
+</table>
+<table>
+  <tr><th>型</th><th>コードの実測</th></tr>
+  <tr><td>Q4_K</td><td>4bitコード 0〜15 は中央 8 付近が最多の山型（コード8が10.2%、0が4.1%、15が3.4%）。</td></tr>
+  <tr><td>IQ4_XS / IQ4_NL</td><td>テーブルに正確な0が無く、インデックス7と8にピーク。復元値が厳密に0になる割合は 0%。</td></tr>
+  <tr><td>MXFP4 / NVFP4</td><td>コード0と8が値0。厳密な0は MXFP4 11.6%、NVFP4 6.9%。</td></tr>
+</table>
+<div class="note">
+  Q8_0 の |q| は 112〜127 に小さな山（5.4%）があり、32値ブロックの最大値が ±127 に丸められる効果が見えます。
+  それでも全体は「0に集中＋少数の巨大値」ではなく、中央値36の<b>密な分布</b>です。
+  回転後の H8/H8R は係数がさらにガウス的に均されるため、この密さは維持されます。
+  ただしこれは GGUF 段階1の話で、回転（段階3）はファイルに保存されず VRAM 上で毎回作られる点に注意してください。
+</div>
+
+<h3>8.4 この実測が図解の主張とどう対応するか</h3>
+<ul>
+  <li><b>「重みは小数で、スケールは amax/127」</b>：絶対 amax は 0.02〜0.5 と層で変わるが、
+      <code>amax/RMS</code> は 2.3 前後。だから「amax が大きいから量子化が荒い」ではなく、
+      <b>比 amax/RMS が小さいほど同じ 7bit を有効に使える</b>という説明が実データに合います。</li>
+  <li><b>「回転で amax/RMS を下げる」</b>：1024 幅では裾が 14 まで伸びるが、256 幅なら約 3.1。
+      hb=256 選択の妥当性が数字で裏付けられます。</li>
+  <li><b>「q は 0 が多く一部だけ大きい」は誤り</b>：Q8_0 は 0 が 1% 未満で中央値 36。
+      量子化前の重みがガウス的に分布しているため、スケールを amax に合わせると q はほぼ一様に近い分布になります。</li>
+</ul>
+
+<p class="cap" style="margin-top:26px">
+  元メモ: <code>h8-hadamard-summary-ja.md</code>、原文: <code>h8-hadamard-figures.html</code>。
+  このページは図解用に再構成したもので、データ配置の図と4×4・64要素の例は説明のために用意したものです。
+  図・デモはすべて CSS とインライン SVG・JS で描いており、外部リソースは使っていません。
+</p>
+
+<script>
+(function(){
+  var N = 64;
+  function fwht(a){
+    var x = a.slice(), n = x.length;
+    for (var h = 1; h < n; h *= 2){
+      for (var i = 0; i < n; i += 2*h){
+        for (var j = 0; j < h; j++){
+          var u = x[i+j], v = x[i+j+h];
+          x[i+j] = u + v;
+          x[i+j+h] = u - v;
+        }
+      }
+    }
+    return x;
+  }
+  function rms(a){
+    var s = 0;
+    for (var i = 0; i < a.length; i++) s += a[i]*a[i];
+    return Math.sqrt(s / a.length);
+  }
+  function amax(a){
+    var m = 0;
+    for (var i = 0; i < a.length; i++){ var v = Math.abs(a[i]); if (v > m) m = v; }
+    return m;
+  }
+  function quant(a, slice){
+    var n = a.length, out = new Array(n), i, s, e, m, step;
+    if (!slice){
+      step = amax(a) / 127;
+      for (i = 0; i < n; i++) out[i] = Math.round(a[i] / step) * step;
+    } else {
+      for (s = 0; s < n; s += slice){
+        e = Math.min(n, s + slice);
+        m = 0;
+        for (i = s; i < e; i++){ if (Math.abs(a[i]) > m) m = Math.abs(a[i]); }
+        step = m / 127;
+        for (i = s; i < e; i++) out[i] = Math.round(a[i] / step) * step;
+      }
+    }
+    return out;
+  }
+  function rmse(a, b){
+    var s = 0;
+    for (var i = 0; i < a.length; i++){ var d = a[i] - b[i]; s += d*d; }
+    return Math.sqrt(s / a.length);
+  }
+
+  var seed = 20261214;
+  function rnd(){
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  var base = [];
+  for (var i = 0; i < N; i++) base.push((rnd() * 2 - 1) * 1.2);
+
+  var R = Math.sqrt(N);
+  var svgPre = document.getElementById('svgPre');
+  var svgPost = document.getElementById('svgPost');
+  var slider = document.getElementById('spike');
+
+  function drawBars(svg, arr, highlightMax){
+    var W = 640, H = 130, baseY = 122, top = 10;
+    var m = amax(arr) || 1;
+    var n = arr.length, gap = 1;
+    var bw = (W - gap * (n + 1)) / n;
+    var s = '<line x1="0" y1="' + baseY + '" x2="' + W + '" y2="' + baseY +
+            '" stroke="#3a414c" stroke-width="1"/>';
+    for (var i = 0; i < n; i++){
+      var v = arr[i];
+      var h = Math.max(1, Math.abs(v) / m * (baseY - top));
+      var x = gap + i * (bw + gap);
+      var col = v >= 0 ? '#6ea8fe' : '#f0a06f';
+      if (highlightMax && Math.abs(v) === m) col = '#f0776f';
+      s += '<rect x="' + x.toFixed(1) + '" y="' + (baseY - h).toFixed(1) +
+           '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) +
+           '" fill="' + col + '" rx="0.8"/>';
+    }
+    svg.innerHTML = s;
+  }
+
+  function update(){
+    var spike = parseInt(slider.value, 10);
+    document.getElementById('spikeVal').textContent = spike;
+
+    var x = base.slice();
+    x[0] = spike;
+
+    var y = fwht(x).map(function(v){ return v / R; });
+    var xRot = fwht(quant(y, 0)).map(function(v){ return v / R; });
+    var xOne = quant(x, 0);
+    var xSlice = quant(x, 16);
+    var xr = rms(x);
+
+    drawBars(svgPre, x, true);
+    drawBars(svgPost, y, false);
+
+    document.getElementById('preAmax').textContent = amax(x).toFixed(1);
+    document.getElementById('preRatio').textContent = (amax(x) / xr).toFixed(2);
+    document.getElementById('postAmax').textContent = amax(y).toFixed(2);
+    document.getElementById('postRatio').textContent = (amax(y) / rms(y)).toFixed(2);
+
+    document.getElementById('errOne').textContent = (rmse(xOne, x) / xr * 100).toFixed(2) + '%';
+    document.getElementById('errSlice').textContent = (rmse(xSlice, x) / xr * 100).toFixed(2) + '%';
+    document.getElementById('errRot').textContent = (rmse(xRot, x) / xr * 100).toFixed(2) + '%';
+  }
+
+  slider.addEventListener('input', update);
+  update();
+})();
+</script>
+
+
+</main>
+</body>
+</html>

@@ -9,3 +9,6 @@ https://manoreken2.github.io/TestLLM/
 
 https://github.com/manoreken2/TestLLM/tree/main/document
 
+## LLM調査レポート
+
+アダマール回転による行列x行列計算の高速化 https://manoreken2.github.io/TestLLM/research/h8-hadamard-guide-ja.html

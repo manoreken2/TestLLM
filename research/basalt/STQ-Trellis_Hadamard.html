@@ -201,7 +201,7 @@
     <li><a href="#s2">前提：何を計算しているのか</a></li>
     <li><a href="#s3">アダマール回転とは何か</a></li>
     <li><a href="#s4">重み側：パック作成の手順</a></li>
-    <li><a href="#s5">トレリス符号化・復号の詳細</a></li>
+    <li><a href="#s5">トレリス符号化・復号・Viterbi探索の詳細</a></li>
     <li><a href="#s6">推論時：活性化側の手順</a></li>
     <li><a href="#s7">具体例：4×4 の W と 4 要素の x</a></li>
     <li><a href="#s8">なぜ量子化誤差が減るのか</a></li>
@@ -365,7 +365,7 @@
 </section>
 
 <section id="s5">
-  <h2>5. トレリス符号化・復号の詳細</h2>
+  <h2>5. トレリス符号化・復号・Viterbi探索の詳細</h2>
   <h3>5.1 タイルとビット窓</h3>
   <p>
     EXL3 では 16×16 タイル（256 重み）が 1 つのビット列になっています。1 重みあたり K bit なら、
@@ -418,8 +418,8 @@
     basalt の STQ-Trellis（PAIR1）は、1 コードワードから 2 個の重みを出します。
   </p>
   <ul>
-    <li>タイルは <code>2n</code> バイト（<code>16n</code> bit）で、256 重みを <code>n/16</code> bit/重みで表します。レート <code>n</code> は 24〜64 など（1.50〜4.00 bpw）。</li>
-    <li>16 bit 窓は <code>n=24..64</code>、18 bit 窓は <code>n=44..64</code>。パックは 16 と 18 の窓を混在させることもあります。</li>
+    <li>タイルは <code>2n</code> バイト（<code>16n</code> bit）で、256 重みを <code>n/16</code> bit/重み（bpw）で表します。レート <code>n</code> は 16〜64 の偶数。モデルパックでは 24〜64 が中心ですが、basalt は sub-24 の 16〜22 も W16 として読めます（1.00〜4.00 bpw）。</li>
+    <li>16 bit 窓は <code>n=16..64</code>（モデルパックは <code>n=24..64</code>、sub-24 の <code>n=16..22</code> も W16）、18 bit 窓は <code>n=44..64</code>。パックは 16 と 18 の窓を混在させることもあります。</li>
     <li>コードワード \(c\) から、次の 2 値を得ます。
       <div class="math-block">
         \[
@@ -432,6 +432,196 @@
     </li>
     <li><code>halfSumScaled</code> は「16 bit の上半分と下半分を fp16 として足し、fp16 に丸め、4096 倍してさらに fp16 に丸める」処理で、値は 1/4096 刻みの整数倍になります。</li>
     <li>タイルはペア優先の <code>[OT/2][IT][2][n]</code> で保存されます。</li>
+  </ul>
+
+  <h3>5.4 Viterbi 探索とは — 最良のビット列を動的計画法で選ぶ</h3>
+  <p>
+    量子化（パック作成）では、各タイルの目標値 \(x_0,\dots,x_{L-1}\) に対して、復号結果 \(C(s_t)\) ができるだけ近くなるビット列を選びます。
+    素朴に「各ステップで一番近い状態を選ぶ」貪欲法ではうまくいきません。
+    16 bit 窓は隣り合う重みで重なり合っており、今の 1 ビットの選択が将来の窓と復号値を変えるからです。
+  </p>
+  <p>
+    <strong>Viterbi 探索</strong>は、トレリスの各状態について「そこに至る経路の最小累積コスト」を 1 つだけ保持し、
+    ステップごとに更新していく動的計画法です。全経路を数え上げずに、線形なステップ数で最良の経路（ビット列）を見つけます。
+  </p>
+  <div class="callout">
+    <strong>basalt ソースの範囲について：</strong>
+    <code>E:\work\basalt</code> にあるのは復号・参照実装（<code>tools/convert/exl3.py</code>、<code>tools/convert/stq.py</code>、
+    <code>src/kernels/cpu/exl3_cpu.cpp</code>、<code>stq_pair_cpu.cpp</code> など）で、
+    Viterbi 探索を実行する量子化器本体は含まれていません。
+    量子化器は上流の ExLlamaV3（mul1）や STQ-Trellis のエンコーダ（<code>THIRD_PARTY_LICENSES</code> に挙げられている sushi）側にあります。
+    以下の説明は、basalt が読むトレリスの仕様（状態の窓・コードブック・テイルバイティング）に合わせて Viterbi 探索の手順を整理したものです。
+  </div>
+
+  <h3>5.5 探索の舞台：状態・遷移・枝コスト</h3>
+  <p>Viterbi 探索では、ビット列を「状態の列」として見ます。</p>
+  <ul>
+    <li><strong>状態 \(s\)：</strong>現在の窓（\(W\) bit）。EXL3 は \(W=16\)（65,536 状態）、PAIR1 は \(W=16\)（65,536 状態）または \(W=18\)（262,144 状態）です。</li>
+    <li><strong>遷移：</strong>ステップで新しい \(k_t\) bit を読み、窓を左へ \(k_t\) bit ずらして下位に詰め込みます：
+      <div class="math-block">\[ s_t = \bigl((s_{t-1} \ll k_t) \mid b_t\bigr) \mathbin{\mathrm{AND}} (2^W-1) \]</div>
+      EXL3 では \(k_t=K\)（半端レートは \(K_A\) と \(K_A+1\) を交互）、PAIR1 では
+      \[ k_j = \left\lfloor\frac{(j+1)n}{8}\right\rfloor - \left\lfloor\frac{jn}{8}\right\rfloor \]
+      です（8 ペア周期）。</li>
+    <li><strong>コードブック \(C(s)\)：</strong>状態 → 復号値。EXL3 の <code>mul1</code> は 1 状態から fp16 の重み 1 個、PAIR1 は 1 状態から 2 個の重み \((w_0,w_1)\) を出します（basalt の <code>exl3.py</code> の <code>mul1_table</code>、<code>stq.py</code> の <code>pair_decode</code> と一致）。</li>
+    <li><strong>枝コスト：</strong>目標値との二乗誤差です。EXL3（1 重み/ステップ）なら
+      \[ d_t(s) = \bigl(C(s)-x_t\bigr)^2 \]
+      PAIR1（2 重み/ステップ）なら
+      \[ d_j(s) = \bigl(w_0(s)-x_{2j}\bigr)^2 + \bigl(w_1(s)-x_{2j+1}\bigr)^2 \]
+      です。</li>
+  </ul>
+  <p>EXL3 と PAIR1 の対応をまとめると次の表です。</p>
+  <table>
+    <tr><th>項目</th><th>EXL3（mul1、1 重み/ステップ）</th><th>STQ-Trellis PAIR1（2 重み/ステップ）</th></tr>
+    <tr><td>タイル</td><td>16×16＝256 重み</td><td>16×16＝256 重み</td></tr>
+    <tr><td>探索ステップ数 \(L\)</td><td>256</td><td>128（ペア単位）</td></tr>
+    <tr><td>状態の窓 \(W\)</td><td>16 bit（65,536 状態）</td><td>16 bit（65,536 状態）または 18 bit（262,144 状態）</td></tr>
+    <tr><td>1 ステップで読む新規ビット</td><td>\(K\) bit（半端レートは \(K_A\) と \(K_A+1\) を交互）</td><td>\(\Delta_j = \lfloor (j+1)n/8\rfloor - \lfloor jn/8\rfloor\) bit</td></tr>
+    <tr><td>コードブック</td><td><code>mul1</code>：状態 → fp16 1 値</td><td><code>pair1</code>：状態 → fp16 2 値</td></tr>
+    <tr><td>ビット列</td><td>\(256K\) bit（\(16K\) 個の uint16）</td><td>\(16n\) bit（\(2n\) バイト、\(n\) 個の uint16）</td></tr>
+    <tr><td>レート</td><td>\(K=1..8\)、半端は 1.5 / 2.5 / 3.5</td><td>\(n/16\) bpw（モデルパックは \(n=24..64\) 中心、W16 は \(n=16..64\)、W18 は \(n=44..64\)）</td></tr>
+    <tr><td>テイルバイティング</td><td>あり（環状）</td><td>あり（環状）</td></tr>
+  </table>
+
+  <h3>5.6 動的計画法の漸化式</h3>
+  <p>ステップ \(t\) で状態 \(s\) に至る経路の最小累積コストを \(D_t(s)\) とします。Viterbi の漸化式は次のとおりです。</p>
+  <div class="math-block">
+    \[
+    \begin{aligned}
+      D_0(s) &= d_0(s)\\
+      D_t(s) &= d_t(s) + \min_{p \in \mathrm{Pred}_t(s)} D_{t-1}(p)\\
+      B_t(s) &= \arg\min_{p \in \mathrm{Pred}_t(s)} D_{t-1}(p)
+    \end{aligned}
+    \]
+  </div>
+  <p>
+    ここで \(\mathrm{Pred}_t(s)\) は、ステップ \(t\) の新規ビットを除いた部分が \(s\) の上位ビットと一致する前状態の集合です。
+    状態の下位ビットを新しいビットに使う定義では、
+  </p>
+  <div class="math-block">
+    \[
+      \mathrm{Pred}_t(s)=\Bigl\{\,p \;\Big|\; p \bmod 2^{W-k_t} = \left\lfloor \frac{s}{2^{k_t}}\right\rfloor \,\Bigr\}
+    \]
+  </div>
+  <p>
+    \(B_t(s)\) が「どの前状態から来たか」を覚える<strong>バックポインタ</strong>です。
+    枝コスト \(d_t(s)\) は遷移元 \(p\) ではなく遷移先 \(s\) だけで決まるので、
+    \(p \bmod 2^{W-k_t}\) が同じ前状態クラスごとに最小値だけを求めれば済みます。
+    そのため 1 ステップあたりの評価は状態数 \(2^W\) 程度（EXL3 なら 65,536 候補）に収まり、
+    全経路 \(2^{256K}\) を試す必要はありません。
+  </p>
+  <p>手順を疑似コードにすると次のようになります（<code>INF</code> は到達不能を表す十分大きな値）。</p>
+  <pre># W: 窓のビット数、L: ステップ数、k[t]: ステップ t で読む新規ビット数
+# 1) 初期化: 自由な始状態なら全 s を許す。固定始状態なら、そこから行ける状態だけを有限にする
+for s in 0 .. 2^W - 1:
+    cost[s] = branch_cost(0, s)
+
+for t in 1 .. L - 1:
+    # 前状態クラスごとに、最小コストの前状態 p を求める
+    for e in 0 .. 2^(W - k[t]) - 1:
+        pred_best[e] = argmin_{p: p mod 2^(W-k[t]) == e} cost[p]
+    for s in 0 .. 2^W - 1:
+        p = pred_best[s &gt;&gt; k[t]]
+        next[s] = cost[p] + branch_cost(t, s)
+        back[t][s] = p
+    cost = next
+
+# テイルバイティングの閉じる状態（始状態）を選ぶ・固定する
+s = argmin_{s が閉じる条件を満たす} cost[s]
+for t = L - 1 down to 0:
+    bits[t] = s &amp; ((1 &lt;&lt; k[t]) - 1)
+    if t &gt; 0:
+        s = back[t][s]</pre>
+  <p>
+    最後に得られた各ステップの新規ビットを順に並べ、タイルのビット列として詰めます。
+    バックポインタをたどるため、メモリは「現在と前のコスト配列」＋「ステップ×状態のバックポインタ」が必要です。
+  </p>
+
+  <div class="box">
+    <h4>縮小例（3 bit 窓・8 状態）で最初の 4 ステップを計算すると</h4>
+    <p>
+      7.4 の縮小例（\(t=(6,2.5,2,1.5,\dots)\)、コードブック \(C(000..111)=1,1.5,2,2.5,3,4,5,6\)）で、
+      開始前の状態を \(011\) に固定して最初の 4 ステップを DP で計算した結果です。
+      各列が状態、中身が累積コストの最小値です。
+    </p>
+    <table>
+      <tr><th class="num">ステップ</th><th class="num">000</th><th class="num">001</th><th class="num">010</th><th class="num">011</th><th class="num">100</th><th class="num">101</th><th class="num">110</th><th class="num">111</th></tr>
+      <tr><td class="num">1</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">1.00</td><td class="num">0.00</td></tr>
+      <tr><td class="num">2</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">1.25</td><td class="num">3.25</td><td class="num">6.25</td><td class="num">12.25</td></tr>
+      <tr><td class="num">3</td><td class="num">2.25</td><td class="num">1.50</td><td class="num">3.25</td><td class="num">3.50</td><td class="num">7.25</td><td class="num">10.25</td><td class="num">21.25</td><td class="num">28.25</td></tr>
+      <tr><td class="num">4</td><td class="num">2.50</td><td class="num">2.25</td><td class="num">1.75</td><td class="num">2.50</td><td class="num">5.50</td><td class="num">9.50</td><td class="num">15.75</td><td class="num">23.75</td></tr>
+    </table>
+    <p class="note">
+      例：ステップ 1 では \(011\) からビット \(0\) で状態 \(110\)（\(C=5\)、目標 \(6\) → コスト \(1.00\)）、
+      ビット \(1\) で状態 \(111\)（\(C=6\) → コスト \(0.00\)）へ進みます。
+      ステップ 4 の時点では状態 \(010\) が最小ですが、最終的にはテイルバイティングで始状態に戻れる経路を選びます。
+      7.4 の表と図で示したビット列はこの DP の結果（同コストの経路がある場合は実装のタイブレークで決まる）です。
+    </p>
+  </div>
+
+  <h3>5.7 テイルバイティング（環状）の扱い</h3>
+  <p>
+    EXL3 も PAIR1 もビット列を環状に読みます。ステップ 1 の窓にはタイル末尾のビットが入り、
+    ステップ \(L\) の状態はステップ 0 の前の状態に戻らなければなりません。
+    つまり探索は「開始直前の状態 \(s_{-1}\) と最終状態 \(s_{L-1}\) が同じ窓」という閉路条件を満たす必要があります。
+  </p>
+  <p>
+    普通の Viterbi を「始状態はどれでもよい（全状態の初期コスト 0）」で 1 回だけ回すと、
+    最小コストの線形経路は見つかりますが、その始状態と終状態が一致する保証はありません。
+    その経路のビット列を環状に詰めると、復号器が読む最初の窓が探索時の窓とずれてしまう可能性があります。
+  </p>
+  <ul>
+    <li><strong>厳密法：</strong>閉じる状態（始状態）の候補をすべて試し、それぞれ固定して Viterbi を回し、最も良い閉路を選びます。
+      EXL3 では候補は \(2^{W-k_0}\) 通り（\(W=16, K=3\) なら \(2^{13}=8192\) 通り）あります。
+      テストや狭い窓向けの方法で、実運用の全タイルには高コストです。</li>
+    <li><strong>実用的な 2 パス法：</strong>1 回目は始状態を固定せず（または環状の継ぎ目をまたぐ区間で自由に）Viterbi を回し、
+      継ぎ目で最小コストになる状態・エッジを「閉じるレジスタ」の推定値にします。
+      2 回目はその状態を始状態に固定して、バックポインタを取りながら経路を出力します。
+      全体の最適解を保証するものではありませんが、閉路条件を満たす良い経路を少ないコストで得られます。</li>
+  </ul>
+  <p>
+    上流の実装では、ExLlamaV3 の <code>quantize.cu</code> が「位置 128 からの自由パスで終端状態を求め、それを始状態に固定して位置 0 から再探索する」2 パスを行います。
+    sushi のエンコーダも、継ぎ目の両側 <code>pin_pass</code> ステップを自由に探索して閉じるレジスタを決め、そのレジスタに固定した 2 回目のパスで経路を出力します。
+    basalt の参照復号（<code>stq.py</code> の <code>tile_codewords</code> や <code>stq_pair_cpu.cpp</code> の <code>window_bits</code>）も、この環状の窓読みに合わせています。
+  </p>
+  <p class="note">
+    同コストの経路が複数ある場合（7.4 の縮小例にもあります）は、実装ごとに決めたタイブレーク（小さい候補・小さい状態番号を優先するなど）で決定的に 1 つを選びます。
+  </p>
+
+  <h3>5.8 PAIR1 での探索手順（2 重みをまとめて評価）</h3>
+  <p>STQ-Trellis の PAIR1 は、EXL3 のトレリスを「1 コードワードから 2 重み」にしたものです。探索はペア単位に進みます。</p>
+  <ol>
+    <li><strong>状態：</strong>ペア \(j\) の状態は、重み \(2j+1\)（ペアの 2 番目）の最後のビットで終わる \(W\) bit 窓です（\(W=16\) または \(18\)）。</li>
+    <li><strong>新規ビット：</strong>ペア \(j\) では \(\Delta_j = \lfloor (j+1)n/8\rfloor - \lfloor jn/8\rfloor\) bit を読みます。
+      これは 8 ペア周期で繰り返し、合計は \(16n\) bit（タイル全体）になります。
+      例：\(n=24\)（1.5 bpw）なら各ペア 3 bit、\(n=32\)（2 bpw）なら 4 bit、\(n=48\)（3 bpw）なら 6 bit、\(n=64\)（4 bpw）なら 8 bit です。</li>
+    <li><strong>コードブックと枝コスト：</strong>候補窓 \(cw\)（\(2^W\) 通り）に対して <code>pair_decode</code> で 2 つの fp16 値 \((w_0,w_1)\) を出し、
+      \(d_j(cw)=(w_0-x_{2j})^2+(w_1-x_{2j+1})^2\) を枝コストにします。</li>
+    <li><strong>DP：</strong>EXL3 と同じ漸化式で、\(L=128\) ステップ、状態数 \(2^W\)（W16 なら 65,536、W18 なら 262,144）を回します。
+      1 ステップあたり \(2^W\) 個の候補窓を評価します。</li>
+    <li><strong>経路の詰め方：</strong>得られた 128 個のペア窓から、各ステップの新規 \(\Delta_j\) bit を取り出して \(16n\) bit の環状ビット列に詰めます。
+      復号側の <code>tile_codewords</code> が同じ窓を読み、<code>pair_decode</code> と <code>tensor_core_perm</code> で 256 重みに戻します。
+      なお上流の sushi のエンコーダは、詰めた後に 128 個のペアコードワードを 256 個のスカラー窓へ展開する <code>expandScalar</code> も用意して、既存のスカラー詰め・復号経路との互換を取っています。</li>
+  </ol>
+  <p>
+    実装では枝コストの二乗誤差を f32 で計算し、累積コストを f16 で持つ（f16 の最大有限値 65504 を無限大の代わりに使う）ものがあります。
+    同コストの候補は小さい候補を選ぶなど、決定的なタイブレークを持ちます。
+    basalt の復号側は量子化器の探索結果をそのまま読み、探索自体は推論時には行いません。
+  </p>
+
+  <h3>5.9 探索のコストと推論時との関係</h3>
+  <ul>
+    <li><strong>おおよその評価数（1 タイルあたり・1 パス）：</strong>
+      EXL3 は \(256 \times 2^{16} \approx 1.68\times 10^7\) 候補、PAIR1 は W16 で \(128 \times 2^{16} \approx 8.39\times 10^6\) 候補、W18 で \(128 \times 2^{18} \approx 3.36\times 10^7\) 候補です。
+      2 パス法やベクトル化・GPU 並列化で実際の時間は変わりますが、桁としてこの程度です。</li>
+    <li><strong>量子化の重み付け：</strong>ここでの枝コストは素の二乗誤差ですが、実際の EXL3 量子化器は LDLQ の誤差フィードバックやヘシアン（入力相関）で重み付けした誤差を枝コストに使います。
+      STQ-Trellis のコミュニティパックも Hessian 校正・活性化誤差補償を行うと basalt の docs（<code>docs/precision/hy41-flash.md</code>、<code>hy4-flash.md</code> など）にあります。
+      Viterbi の DP 構造は同じで、枝コストの重み付けだけが変わります。</li>
+    <li><strong>推論時は Viterbi を回さない：</strong>パック作成時に 1 回だけ探索してビット列を保存します。
+      basalt の推論経路は、<code>exl3.py</code> の <code>mul1_table</code> / <code>reconstruct</code> や <code>stq.py</code> の <code>pair_decode</code>、
+      CPU/GPU カーネルの窓読みとコードブック参照だけで重みを復号します。量子化探索のコストは推論速度には入りません。</li>
+    <li><strong>探索品質とパックの検証：</strong>探索で選んだ経路が復号時に同じ値になること（ビット詰め・テイルバイティング・窓読みの一致）が重要です。
+      basalt には EXL3 / STQ の復号パリティテスト（<code>exl3_gpu_parity</code>、<code>stq_pair1_parity</code> など）があり、
+      GPU / CPU / 参照実装の復号結果がビット一致することを確認します。</li>
   </ul>
 </section>
 
@@ -601,7 +791,7 @@
 
   <h3>7.4 ステップ 3：\(\mathit{inner}\) をトレリスで符号化する</h3>
   <p>
-    実際の EXL3 は 16 bit 窓・65,536 状態・16×16 タイル（256 ステップ）ですが、ここでは仕組みが見えるように
+    実際の EXL3 は 16 bit 窓・65,536 状態・16×16 タイル（256 ステップ）で、Viterbi 探索（5.4〜5.9）でビット列を選びますが、ここでは仕組みが見えるように
     <strong>3 bit 窓・8 状態・1 bit/重み</strong>に縮小したトレリスを使います。\(\mathit{inner}\) の 16 個の値を
     順番に並べたものを、16 ステップで量子化します。
   </p>
@@ -798,9 +988,13 @@
     <tr><th>用語</th><th>意味</th></tr>
     <tr><td>アダマール回転</td><td>正規化アダマール行列 H を掛ける直交変換。内積とノルムを保ち、成分を混ぜて外れ値を分散する</td></tr>
     <tr><td>トレリス（trellis）</td><td>状態遷移の格子。ここでは 256 ステップのビット窓列とコードブックの組</td></tr>
-    <tr><td>状態（state）</td><td>各ステップの最後のビットで終わる 16 bit 窓。コードブックの添字（65,536 通り）</td></tr>
+    <tr><td>状態（state）</td><td>各ステップの最後のビットで終わる窓（EXL3 は 16 bit、PAIR1 は 16 または 18 bit）。コードブックの添字</td></tr>
     <tr><td>タイル</td><td>16×16＝256 重みの単位。EXL3 は <code>16K</code> 個の uint16、PAIR1 は <code>2n</code> バイト</td></tr>
     <tr><td>テイルバイティング</td><td>ビット列の末尾を先頭につなげて環状に読むこと</td></tr>
+    <tr><td>Viterbi 探索</td><td>トレリスの各状態に最小累積コストとバックポインタを持たせ、最良のビット列（経路）を動的計画法で選ぶ量子化器の探索</td></tr>
+    <tr><td>枝コスト</td><td>ある遷移先状態で復号した値と目標値の二乗誤差。EXL3 は 1 重み分、PAIR1 は 2 重み分の和</td></tr>
+    <tr><td>バックポインタ</td><td>各ステップ・各状態について、最小コストを与えた前状態を記録したもの。経路の逆算に使う</td></tr>
+    <tr><td>2 パス法</td><td>テイルバイティングを近似する実用法。1 回目の自由な探索で閉じる状態を推定し、2 回目はその状態に固定して探索する</td></tr>
     <tr><td>bpw</td><td>bits per weight。1 重みあたりのビット数</td></tr>
     <tr><td>PAIR1</td><td>STQ-Trellis のコードブック。1 コードワードから 2 重みを復号する</td></tr>
     <tr><td>suh / svh</td><td>入力側・出力側の fp16 スケール（符号付き）ベクトル</td></tr>
@@ -811,27 +1005,30 @@
   <h3>ソース上の場所</h3>
   <table>
     <tr><th>ファイル</th><th>内容</th></tr>
-    <tr><td><code>tools/convert/exl3.py</code></td><td>EXL3 trellis のリファレンス実装（<code>reconstruct</code>, <code>weight</code>, <code>mul1_table</code>, <code>hadamard</code>）</td></tr>
-    <tr><td><code>tools/convert/stq.py</code></td><td>STQ-Trellis のコードブック（PAIR1 / SPEC1 / STD1）と <code>tile_codewords</code>, <code>pair_decode</code>, <code>weight</code></td></tr>
+    <tr><td><code>tools/convert/exl3.py</code></td><td>EXL3 trellis のリファレンス実装（<code>reconstruct</code>, <code>weight</code>, <code>mul1_table</code>, <code>hadamard</code>, <code>tile_states</code>, <code>step_ends</code>）。16 bit 窓・テイルバイティング・半端レートの仕様</td></tr>
+    <tr><td><code>tools/convert/stq.py</code></td><td>STQ-Trellis のコードブック（PAIR1 / SPEC1 / STD1）と <code>tile_codewords</code>, <code>pair_decode</code>, <code>half_sum_scaled</code>, <code>tensor_core_perm</code>, <code>weight</code></td></tr>
     <tr><td><code>tools/convert/exl3_checkpoint.py</code></td><td>EXL3 チェックポイントの読み込み・再パック</td></tr>
     <tr><td><code>tools/convert/stq_pack.py</code></td><td>STQ-Trellis エキスパートを既存の <code>.basalt</code> に組み込む</td></tr>
     <tr><td><code>src/kernels/cuda/exl3_rows.cuh</code>, <code>exl3_act.cuh</code></td><td>GPU 向けのトレリス行列積と活性化の回転・分割書き込み</td></tr>
-    <tr><td><code>src/kernels/cpu/exl3_cpu.cpp</code>, <code>stq_pair_cpu.cpp</code> ほか</td><td>CPU 向けの <code>hadamard128</code>, <code>exl3_prep</code>, <code>stq_prep</code>, PAIR1 復号（AVX2 / AVX-512 / NEON も同様）</td></tr>
+    <tr><td><code>src/kernels/cpu/exl3_cpu.cpp</code>, <code>stq_pair_cpu.cpp</code> ほか</td><td>CPU 向けの <code>hadamard128</code>, <code>exl3_prep</code>, <code>stq_prep</code>, PAIR1 復号（<code>window_bits</code>, <code>decode_tile</code>, AVX2 / AVX-512 / NEON も同様）</td></tr>
     <tr><td><code>docs/precision/exl3.md</code></td><td>EXL3 の形式・品質・速度の解説</td></tr>
-    <tr><td><code>docs/precision/deepseek41.md</code></td><td>DeepSeek-V4.1 の STQ-Trellis パックの説明と実測</td></tr>
+    <tr><td><code>docs/precision/deepseek41.md</code></td><td>DeepSeek-V4.1 の STQ-Trellis パックの説明と実測（W16/W18 の型・窓）</td></tr>
+    <tr><td><code>docs/precision/qwen4-35b-a3b-prefill.md</code></td><td>STQ PAIR1 の全 36 形式（W16 <code>n=16..64</code>、W18 <code>n=44..64</code>）の記述</td></tr>
     <tr><td><code>docs/precision/museglimmer.md</code></td><td>Muse Glimmer の dense STQ-Trellis の説明</td></tr>
     <tr><td><code>docs/models/deepseek41.md</code></td><td>コミュニティ STQ パックの一覧・起動例</td></tr>
+    <tr><td><code>THIRD_PARTY_LICENSES</code></td><td>PAIR1 のコードブック定数・タイル並びの出典（sushi, commit 1334bb2d...）</td></tr>
   </table>
   <p class="src">
-    本ページは C:\work\basalt の上記ファイルと README / docs の記述を根拠にまとめたものです。
+    本ページは E:\work\basalt の上記ファイルと README / docs の記述を根拠にまとめたものです。
     数値は各ドキュメントの測定条件（GPU・量子化設定など）に依存します。
+    Viterbi 探索（量子化器側）の実装は basalt のリポジトリには含まれておらず、上流の ExLlamaV3 / STQ-Trellis エンコーダ側にあります。
   </p>
 </section>
 
 </main>
 
 <footer>
-  basalt Trellis 調査メモ — 作成日 2026-12-30<br>
+  basalt Trellis 調査メモ — 作成日 2026-12-30（Viterbi 探索の節を 2027-01-02 に追加）<br>
   数式は MathJax 3（<code>mathjax/tex-svg.js</code> をローカル同梱）でレンダリングしています。
 </footer>
 

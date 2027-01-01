@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>basalt の Trellis とアダマール回転 — やさしく詳しく</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --ink: #1c2430;
+    --sub: #566070;
+    --line: #d9dee6;
+    --accent: #2557a7;
+    --accent-soft: #e8f0fb;
+    --warn: #a86400;
+    --code-bg: #f0f3f7;
+    --good: #1c6b3c;
+    --good-soft: #e7f5ec;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif;
+    line-height: 1.8;
+    font-size: 16px;
+  }
+  header {
+    background: linear-gradient(135deg, #1d3f7a, #2f6fc4);
+    color: #fff;
+    padding: 36px 20px 30px;
+  }
+  header .inner { max-width: 960px; margin: 0 auto; }
+  header h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.35; }
+  header p { margin: 0; opacity: .92; font-size: 15px; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 20px 60px; }
+  nav.toc {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 16px 22px;
+    margin: 18px 0;
+  }
+  nav.toc h2 { font-size: 16px; margin: 0 0 6px; border: 0; padding: 0; }
+  nav.toc ol { margin: 0; padding-left: 1.4em; columns: 2; }
+  @media (max-width: 720px) { nav.toc ol { columns: 1; } }
+  nav.toc a { color: var(--accent); text-decoration: none; }
+  nav.toc a:hover { text-decoration: underline; }
+  section {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 24px 26px;
+    margin: 18px 0;
+  }
+  h2 { font-size: 21px; margin: 0 0 12px; padding-bottom: 8px; border-bottom: 2px solid var(--accent-soft); }
+  h3 { font-size: 17px; margin: 22px 0 8px; color: var(--accent); }
+  h4 { font-size: 15px; margin: 14px 0 6px; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 1.5em; }
+  li { margin: 5px 0; }
+  code, pre {
+    font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+    background: var(--code-bg);
+    border-radius: 4px;
+  }
+  code { padding: 1px 5px; font-size: 14px; }
+  pre { padding: 12px 14px; overflow-x: auto; font-size: 13.5px; line-height: 1.65; }
+  .lead {
+    font-size: 18px;
+    background: var(--accent-soft);
+    border-left: 4px solid var(--accent);
+    padding: 14px 18px;
+    border-radius: 6px;
+  }
+  .answer {
+    background: var(--good-soft);
+    border-left: 4px solid var(--good);
+    padding: 14px 18px;
+    border-radius: 6px;
+    margin: 12px 0;
+  }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  .box {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 14px 16px;
+    background: #fbfcfd;
+  }
+  .box h4 { margin: 0 0 6px; }
+  .step {
+    border-left: 4px solid var(--accent);
+    padding: 10px 14px 10px 16px;
+    margin: 12px 0;
+    background: #fafcff;
+    border-radius: 0 8px 8px 0;
+  }
+  .step .no {
+    display: inline-block;
+    font-weight: 700;
+    color: #fff;
+    background: var(--accent);
+    border-radius: 99px;
+    padding: 1px 10px;
+    margin-right: 6px;
+    font-size: 13px;
+  }
+  .tag {
+    display: inline-block;
+    font-size: 12px;
+    padding: 1px 8px;
+    border-radius: 99px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    margin-right: 4px;
+  }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--line); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: #eef2f8; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  .note { font-size: 13.5px; color: var(--sub); }
+  .diagram { overflow-x: auto; padding: 6px 0; }
+  .bits {
+    display: flex;
+    margin: 8px 0 4px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    overflow: hidden;
+    width: max-content;
+  }
+  .bit {
+    width: 26px;
+    text-align: center;
+    font-family: Consolas, monospace;
+    font-size: 13px;
+    padding: 6px 0;
+    border-right: 1px solid var(--line);
+    background: #fff;
+  }
+  .bit:last-child { border-right: 0; }
+  .bit.new { background: #dcebff; font-weight: 700; }
+  .bit.old { background: #f1f3f6; color: #7a8493; }
+  .statebar { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0; font-size: 14px; }
+  .statebar span { background: #fff3d9; border: 1px solid #f0d58c; border-radius: 6px; padding: 4px 10px; }
+  .callout {
+    border-left: 4px solid var(--warn);
+    background: #fff8e9;
+    padding: 12px 16px;
+    border-radius: 6px;
+    margin: 14px 0;
+  }
+  .flow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 10px 0;
+    font-size: 14px;
+  }
+  .flow div {
+    background: #eef4ff;
+    border: 1px solid #b9d0f5;
+    border-radius: 8px;
+    padding: 6px 12px;
+  }
+  .flow span.arrow { color: var(--sub); font-size: 18px; }
+  .src { font-size: 13px; color: var(--sub); }
+  figure { margin: 16px 0; }
+  figure img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  figcaption { font-size: 13px; color: var(--sub); margin-top: 6px; }
+  .math-block {
+    background: #fafcff;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin: 12px 0;
+    overflow-x: auto;
+    font-size: 17px;
+  }
+  mjx-container[display="true"] { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+  footer { max-width: 960px; margin: 0 auto; padding: 0 20px 40px; font-size: 13px; color: var(--sub); }
+</style>
+</head>
+<body>
+<header>
+  <div class="inner">
+    <h1>basalt の Trellis とアダマール回転</h1>
+    <p>STQ-Trellis（PAIR1）と EXL3 trellis の仕組みを、順を追って丁寧に整理</p>
+  </div>
+</header>
+
+<main>
+
+<nav class="toc">
+  <h2>目次</h2>
+  <ol>
+    <li><a href="#s1">結論：何のために何を回転するのか</a></li>
+    <li><a href="#s2">前提：何を計算しているのか</a></li>
+    <li><a href="#s3">アダマール回転とは何か</a></li>
+    <li><a href="#s4">重み側：パック作成の手順</a></li>
+    <li><a href="#s5">トレリス符号化・復号の詳細</a></li>
+    <li><a href="#s6">推論時：活性化側の手順</a></li>
+    <li><a href="#s7">具体例：4×4 の W と 4 要素の x</a></li>
+    <li><a href="#s8">なぜ量子化誤差が減るのか</a></li>
+    <li><a href="#s9">CPU / GPU の具体的な数値形式</a></li>
+    <li><a href="#s10">実測値と速度の注意</a></li>
+    <li><a href="#s11">用語集・ソース</a></li>
+  </ol>
+</nav>
+
+<section id="s1">
+  <h2>1. 結論：何のために何を回転するのか</h2>
+  <div class="answer">
+    <p><strong>アダマール回転は「重み」と「活性化」の両方に使います。ただし役割は同じではありません。</strong></p>
+    <ul>
+      <li><strong>重み側（パック作成時）</strong>：<code>inner</code> という回転済みの重み行列を保存します。アダマール回転で重みの外れ値・偏りを 128 個の成分へ分散させ、トレリス量子化しやすい形にします。回転は直交変換なので、全二乗和（エネルギー）は変わりません。</li>
+      <li><strong>活性化側（推論時）</strong>：重みを回転したまま使うため、行列積の前に活性化も同じアダマールで回転します。これは数学的に正しい計算のために必要です。同時に、ブロックごとの最大値（<code>amax</code>）が下がることで、q15 や fp16 の量子化誤差も小さくなります。</li>
+    </ul>
+  </div>
+  <p class="lead">
+    一言でまとめると、<strong>「重みの外れ値をアダマールで散らし、トレリスのコードブックで少ないビットに圧縮する。推論時は活性化も同じアダマールで回転して同じ座標系で掛け算し、最後に回転を戻す」</strong>という組み合わせです。
+  </p>
+  <p>
+    アダマールはフランスの数学者ジャック・アダマールに由来する名前です。本ページでは「アダマール回転」「アダマール行列」と書きます。
+  </p>
+</section>
+
+<section id="s2">
+  <h2>2. 前提：何を計算しているのか</h2>
+  <p>
+    線形層は、入力 <code>x</code>（<code>k</code> 個）と重み行列 <code>W</code>（<code>k × n</code>）から出力 <code>y</code>（<code>n</code> 個）を作ります。
+  </p>
+  <div class="math-block">
+    \[ y = W^{\mathsf T} x \qquad (\text{列ベクトル表記。行ベクトルなら } x^{\mathsf T} W) \]
+  </div>
+  <p>
+    量子化では <code>W</code> の各値を有限のコード（ビット列）で近似します。素朴な量子化には次の弱点があります。
+  </p>
+  <ul>
+    <li><strong>外れ値</strong>：重みには極端に大きい値が混ざることがあります。ブロック単位で <code>amax</code> を取ってスケールを決めると、1 個の外れ値のせいで他の値の刻み幅が粗くなります。</li>
+    <li><strong>チャネルごとのスケール差</strong>：入力チャネルや出力チャネルによって値の大きさが大きく違います。</li>
+    <li><strong>分布の偏り</strong>：重みの分布はきれいなガウス分布ではなく、裾が重い（大きな値が出やすい）ことがあります。</li>
+  </ul>
+  <p>
+    そこで basalt の trellis 形式では、<strong>チャネルごとのスケール（<code>suh</code> / <code>svh</code>）で大きさを揃え</strong>、
+    <strong>アダマール回転で外れ値のエネルギーを分散させ</strong>、そのうえで <strong>トレリス符号化</strong>で量子化します。
+  </p>
+</section>
+
+<section id="s3">
+  <h2>3. アダマール回転とは何か</h2>
+  <h3>3.1 正規化アダマール行列</h3>
+  <p>
+    128 幅の正規化シルベスター・アダマール行列 <code>H</code> を使います。行列の要素は <code>±1</code> で、
+    <code>H = H_raw / √128</code> と正規化されています。重要な性質は次のとおりです。
+  </p>
+  <div class="math-block">
+    \[
+    \begin{aligned}
+      H^{\mathsf T} H &= I \qquad (H^{\mathsf T} = H)\\
+      \|Hx\|_2^2 &= \|x\|_2^2\\
+      (Hx)\cdot(Hy) &= x\cdot y
+    \end{aligned}
+    \]
+  </div>
+  <p>
+    言い換えると、アダマール回転は<strong>ベクトルの長さや内積を変えず、成分の混ぜ方だけを変える</strong>操作です。
+    そのため「回転して量子化し、あとで回転を戻す」ことで、数学的には元の計算と同じ結果になります（量子化誤差がない理想的な場合）。
+  </p>
+
+  <h3>3.2 外れ値が分散する例</h3>
+  <p>
+    128 個の値のうち 1 個だけが \(100\) で、残りが \(0\) だとします。アダマール回転すると、
+    エネルギー \(100^2\) は保ったまま、128 個の成分に \(\pm 100/\sqrt{128} \approx \pm 8.84\) ずつ散ります。
+  </p>
+  <div class="grid">
+    <div class="box">
+      <h4>回転前</h4>
+      <ul>
+        <li>最大値：100</li>
+        <li>他：0</li>
+        <li>最大値/典型値の比が非常に大きい</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h4>回転後</h4>
+      <ul>
+        <li>各成分：約 \(\pm 8.84\)</li>
+        <li>二乗和：\(128 \times 8.84^2 \approx 100^2\)（不変）</li>
+        <li>最大値が約 \(1/11.3\) に下がる</li>
+      </ul>
+    </div>
+  </div>
+  <p>
+    ブロック量子化では \(d = \mathrm{amax}/32767\)（EXL3 の CPU 経路）や「最大値が \(2^{13}\)〜\(2^{14}\) に入る \(2\) のべき乗」を刻み幅にします。
+    \(\mathrm{amax}\) が \(100\) から \(8.84\) に下がれば、<strong>同じビット数でも刻み幅が約 \(11.3\) 倍細かくなり</strong>、量子化誤差が減ります。
+    これが「ダイナミックレンジを小さくして量子化誤差を減らす」という説明の具体的な中身です。
+  </p>
+
+  <h3>3.3 正確に言うと「エネルギーは減らない」</h3>
+  <div class="callout">
+    <strong>注意：</strong>正規化アダマールは直交変換なので、\(\sum_i x_i^2\)（エネルギー）は変わりません。
+    変わるのは<strong>最大値と典型値の比（ピーク対 RMS、クレストファクター）</strong>と分布の形です。
+    量子化誤差が減るのは、エネルギーが消えるからではなく、
+    「外れ値が分散して刻み幅を支配しなくなる」「分布が量子化器にとって扱いやすい形になる」「誤差が特定の重みに集中しなくなる」からです。
+  </div>
+
+  <h3>3.4 <code>suh</code> / <code>svh</code> との組み合わせ</h3>
+  <p>
+    実際には、アダマール回転の前にチャネルごとのスケールを掛けます。EXL3 の表現は次の形です。
+  </p>
+  <div class="math-block">
+    \[ W = \operatorname{diag}(s_{uh})\, H_k\, \mathit{inner}\, H_n\, \operatorname{diag}(s_{vh}) \]
+  </div>
+  <ul>
+    <li><code>suh</code>：入力側の fp16 スケール（符号と大きさ）</li>
+    <li><code>svh</code>：出力側の fp16 スケール（符号と大きさ）</li>
+    <li><code>Hk</code>：入力側 128 幅の正規化アダマール行列</li>
+    <li><code>Hn</code>：出力側 128 幅の正規化アダマール行列</li>
+    <li><code>inner</code>：トレリスで量子化された値（16×16 タイルの集まり）</li>
+  </ul>
+  <p>
+    <code>suh</code> は入力チャネルごとの大きな値・小さな値を吸収し、<code>svh</code> は出力チャネル側を揃えます。
+    その後に <code>H</code> が残りの偏りを 128 成分へ混ぜる、という順序です。
+    <code>suh</code> / <code>svh</code> も fp16 で保存されるので、完全な実数ではなく量子化されたスケールである点には注意します。
+  </p>
+</section>
+
+<section id="s4">
+  <h2>4. 重み側：パック作成の手順</h2>
+  <p>
+    basalt の converter は、既存の EXL3 チェックポイント（trellis / suh / svh を持っているもの）を読み込んで再パックします。
+    STQ-Trellis パックはコミュニティで BF16 から量子化されたものを、<code>stq_pack.py</code> が既存の <code>.basalt</code> に組み込みます。
+    量子化そのものの手順は概念的には次の流れです。
+  </p>
+
+  <div class="step"><span class="no">手順 1</span><strong>元の重み <code>W</code> を用意する</strong><br>
+    BF16 や FP32 の行列 <code>W</code>（<code>k × n</code>）を用意します。</div>
+
+  <div class="step"><span class="no">手順 2</span><strong>入力・出力のスケールベクトル <code>suh</code> / <code>svh</code> を求める</strong><br>
+    入力チャネルごと・出力チャネルごとの符号付きスケールを fp16 で決めます。これで各チャネルの大きさの差を吸収します。</div>
+
+  <div class="step"><span class="no">手順 3</span><strong>アダマール回転で <code>inner</code> を作る</strong><br>
+    \(W = \operatorname{diag}(s_{uh})\, H_k\, \mathit{inner}\, H_n\, \operatorname{diag}(s_{vh})\) を満たす <code>inner</code> を計算します。
+    つまり <code>inner</code> は「スケールを外し、左右から <code>H</code> を掛けた」回転済みの行列です。
+    回転により、重みのエネルギーや外れ値が 128 成分に分散します。</div>
+
+  <div class="step"><span class="no">手順 4</span><strong><code>inner</code> を 16×16 タイルに分け、トレリスで量子化する</strong><br>
+    16×16＝256 個の値を 1 タイルとし、1 重みあたり K bit のビット列に符号化します（EXL3 なら K=1〜8、1.5/2.5/3.5 の半端レートも可）。
+    コードブックとビット窓の対応は後述のとおりです。</div>
+
+  <div class="step"><span class="no">手順 5</span><strong>保存するのはビット列・コードブック種別・<code>suh</code>/<code>svh</code> だけ</strong><br>
+    元の <code>W</code> や fp16 の重み配列は保存しません。推論時に必要な値だけをコードブックから復号します。</div>
+
+  <h3>4.1 なぜ回転した <code>inner</code> を量子化するのか</h3>
+  <ul>
+    <li>重みの外れ値が 128 成分に分散し、1 個の巨大な値がブロック全体の刻み幅を決めてしまう問題を避けられます。</li>
+    <li>分布がよりガウス的・滑らかになり、トレリスのコードブック（限られた fp16 値の集合）で表現しやすくなります。</li>
+    <li>量子化誤差 <code>E</code> は <code>inner</code> の誤差ですが、戻すときは <code>H E H</code> として全体に広がります。誤差が特定のチャネルに固まらず、活性化の大きな成分と一直線に重なる危険を減らせます。</li>
+    <li><code>||H E H||_F = ||E||_F</code> なので誤差の総量自体は変わりませんが、<strong>分布（どこにどれだけ出るか）</strong>が変わります。</li>
+  </ul>
+</section>
+
+<section id="s5">
+  <h2>5. トレリス符号化・復号の詳細</h2>
+  <h3>5.1 タイルとビット窓</h3>
+  <p>
+    EXL3 では 16×16 タイル（256 重み）が 1 つのビット列になっています。1 重みあたり K bit なら、
+    タイル全体は <code>256 × K</code> bit、<code>16K</code> 個の uint16 です。
+    ビット列はリトルエンディアンの uint32 語として MSB から読み、<strong>ステップ <code>t</code> の状態は「ステップ t の最後のビットで終わる 16 ビット窓」</strong>です。
+  </p>
+  <div class="diagram">
+    <div class="bits">
+      <span class="bit old">b0</span><span class="bit old">b1</span><span class="bit old">b2</span>
+      <span class="bit new">b3</span><span class="bit new">b4</span><span class="bit new">b5</span>
+      <span class="bit new">b6</span><span class="bit new">b7</span><span class="bit new">b8</span>
+      <span class="bit new">b9</span><span class="bit new">b10</span><span class="bit new">b11</span>
+      <span class="bit new">b12</span><span class="bit new">b13</span><span class="bit new">b14</span>
+      <span class="bit new">b15</span><span class="bit old">b16</span><span class="bit old">b17</span><span class="bit old">b18</span>
+    </div>
+    <div class="statebar">
+      <span>ステップ t の状態 ＝ b0..b15（16 bit）</span>
+      <span>K=3 ならステップ t は 3 bit 進む（b3..b5 が新規）</span>
+      <span>ステップ t+1 の状態 ＝ b3..b18（窓が 3 bit ずれる）</span>
+    </div>
+    <p class="note">※ K=3 の例。半端レートでは KA と KA+1 ビットを交互に進みます。タイルの端は先頭へ戻るテイルバイティングです。</p>
+  </div>
+  <p>
+    <strong>具体例（K=3）</strong>：1 タイル = 256 × 3 = 768 bit = 96 バイト = 48 個の uint16 語。
+    ステップごとに 16 ビット窓が取り出され、その値（65,536 通り）がコードブックの添字になります。
+    窓が重なっているため、隣り合う重みは独立ではなく「トレリスの経路」としてつながっています。
+  </p>
+
+  <h3>5.2 コードブック</h3>
+  <p>
+    EXL3 の <code>mul1</code> コードブックでは、状態 <code>s</code> から次のように fp16 値を得ます。
+  </p>
+  <div class="math-block">
+    \[
+    \begin{aligned}
+      p &= (s \cdot \mathrm{0x83DCD12D}) \bmod 2^{32}\\
+      \mathrm{bytesum} &= \sum_{i=0}^{3} \bigl((p \gg 8i) \mathbin{\&} \mathrm{0xFF}\bigr)\\
+      w &= \operatorname{fp16}\!\Bigl((1024 + \mathrm{bytesum})\cdot \operatorname{fp16}(\mathrm{0x1EEE}) + \operatorname{fp16}(\mathrm{0xC931})\Bigr)
+    \end{aligned}
+    \]
+  </div>
+  <p>
+    コードブックは 65,536 状態すべてに対して 1 つの fp16 値を持ちます。量子化器は、元の重み列に最も近くなるように
+    ビット列（状態遷移の経路）を選びます。これがトレリス符号化量子化（TCQ）の考え方です。
+    推論時は逆に、ビット列から状態を読み、コードブックで値を引きます。
+  </p>
+
+  <h3>5.3 STQ-Trellis（PAIR1）の違い</h3>
+  <p>
+    basalt の STQ-Trellis（PAIR1）は、1 コードワードから 2 個の重みを出します。
+  </p>
+  <ul>
+    <li>タイルは <code>2n</code> バイト（<code>16n</code> bit）で、256 重みを <code>n/16</code> bit/重みで表します。レート <code>n</code> は 24〜64 など（1.50〜4.00 bpw）。</li>
+    <li>16 bit 窓は <code>n=24..64</code>、18 bit 窓は <code>n=44..64</code>。パックは 16 と 18 の窓を混在させることもあります。</li>
+    <li>コードワード \(c\) から、次の 2 値を得ます。
+      <div class="math-block">
+        \[
+        \begin{aligned}
+          w_0 &= \operatorname{halfSumScaled}\bigl((c \cdot \mathrm{mult}) \mathbin{\&} \mathrm{mask}_0\bigr)\\
+          w_1 &= \operatorname{halfSumScaled}\bigl(\operatorname{rotl}(c \cdot \mathrm{mult},\, \mathrm{rot}) \mathbin{\&} \mathrm{mask}_1\bigr)
+        \end{aligned}
+        \]
+      </div>
+    </li>
+    <li><code>halfSumScaled</code> は「16 bit の上半分と下半分を fp16 として足し、fp16 に丸め、4096 倍してさらに fp16 に丸める」処理で、値は 1/4096 刻みの整数倍になります。</li>
+    <li>タイルはペア優先の <code>[OT/2][IT][2][n]</code> で保存されます。</li>
+  </ul>
+</section>
+
+<section id="s6">
+  <h2>6. 推論時：活性化側の手順</h2>
+  <p>
+    重みを回転したまま使うので、活性化も同じ座標系に回します。1 層の計算は次の順序です。
+  </p>
+
+  <div class="flow">
+    <div>x（入力活性化）</div><span class="arrow">→</span>
+    <div>suh ⊙ x（入力スケール）</div><span class="arrow">→</span>
+    <div>H(suh ⊙ x)（128 ブロックごとにアダマール回転）</div><span class="arrow">→</span>
+    <div>inner^T を掛ける（トレリス値をオンザフライ復号）</div><span class="arrow">→</span>
+    <div>H(...)（出力側を回転して戻す）</div><span class="arrow">→</span>
+    <div>svh ⊙ ...（出力スケール）</div><span class="arrow">→</span>
+    <div>y</div>
+  </div>
+
+  <p>式で書くと次のとおりです。</p>
+  <div class="math-block">
+    \[
+    \begin{aligned}
+      x_r &= H(s_{uh} \odot x)\\
+      z &= \mathit{inner}^{\mathsf T} x_r\\
+      y &= s_{vh} \odot H(z)
+    \end{aligned}
+    \]
+  </div>
+  <ul>
+    <li>\(x_r\)：入力側で 128 値ブロックごとにアダマール回転した活性化</li>
+    <li>\(z\)：トレリス重みとの積（復号しながら計算）</li>
+    <li>\(y\)：出力側で回転を戻し、スケールを掛けた結果</li>
+  </ul>
+  <p>
+    理想的な実数で考えれば、この計算は \(y = W^{\mathsf T} x\) と完全に同じです。
+    なぜなら \(H^{\mathsf T} H = I\) だからです。重みを復元してから掛ける必要はなく、
+    活性化を回転して同じ座標系で内積を取れば済みます。
+  </p>
+
+  <h3>6.1 活性化を回転するもう 1 つの理由：量子化誤差</h3>
+  <p>
+    CPU 経路では、回転後の <code>xr</code> を 128 値ブロックごとに符号付き 15 bit の整数（q15）へ量子化します。
+  </p>
+  <div class="math-block">
+    \[
+    \begin{aligned}
+      \mathrm{amax} &= \max_{i \in B} |x_{r,i}|\\
+      d &= \frac{\mathrm{amax}}{16384}\\
+      q_i &= \operatorname{round}\!\left(\frac{x_{r,i}}{d}\right), \qquad -16384 \le q_i \le 16384
+    \end{aligned}
+    \]
+  </div>
+  <p class="note">\(B\) は 128 値ブロック。\(d\) がブロックのスケール、\(q_i\) が保存する整数（q15）です。</p>
+  <p>
+    回転前の活性化には外れ値（いわゆる massive activation）が含まれることがあります。
+    そのまま <code>amax</code> を取ると刻み幅 <code>d</code> が大きくなり、小さい値がすべて 0 に丸められてしまいます。
+    アダマール回転でエネルギーを 128 成分に分散すると <code>amax</code> が下がり、<code>d</code> が小さくなるので、
+    同じ q15 でも細かい値まで表現できます。
+  </p>
+  <p>
+    GPU 経路では fp32 で回転したあと、128 値ブロックごとに「最大値が <code>[2^13, 2^14)</code> に入る 2 のべき乗スケール」を掛け、
+    <code>v·s = hi + lo</code> の 2 個の fp16（約 22 bit 相当）に分けてテンソルコアへ渡します。
+    ここでも回転で <code>amax</code> が下がることが、限られた fp16 表現での精度を助けます。
+  </p>
+
+  <h3>6.2 MLP の中間層でも同じ</h3>
+  <p>
+    gate / up の出力から SwiGLU を作ったあと、down 射影の入力も回転します。
+    basalt の GPU カーネルのコメントでは次のように書かれています。
+  </p>
+  <div class="math-block">
+    \[
+    \begin{aligned}
+      g &= H(\mathit{inner}_{gate}) \odot s_{vh,g}\\
+      u &= H(\mathit{inner}_{up}) \odot s_{vh,u}\\
+      h &= H\bigl(s_{uh,d} \odot \operatorname{silu}(g) \odot u\bigr)\\
+      \mathit{out} &= H(\mathit{inner}_{down}) \odot s_{vh,d}
+    \end{aligned}
+    \]
+  </div>
+  <p class="note">\(h\) が down 射影の入力、\(\mathit{out}\) が down 射影の出力です。</p>
+  <p>
+    つまり、行列積のたびに「入力側で回転 → 内側の積 → 出力側で回転して戻す」を繰り返します。
+  </p>
+</section>
+
+<section id="s7">
+  <h2>7. 具体例：4×4 の W と 4 要素の x で最後まで計算する</h2>
+  <p>
+    ここでは数を追えるように、4×4 の重み行列と 4 要素のベクトルで例を作ります。実際の basalt は 128 幅のアダマール回転と
+    16×16＝256 重みのタイルを使いますが、性質はこの縮小例と同じです。
+    簡単のため、スケールは \(s_{uh}=s_{vh}=(1,1,1,1)\) とします。
+  </p>
+
+  <h3>7.1 使う行列とベクトル</h3>
+  <div class="math-block">
+    \[
+    H_4=\frac{1}{2}
+    \begin{pmatrix}
+      1 & 1 & 1 & 1\\
+      1 & -1 & 1 & -1\\
+      1 & 1 & -1 & -1\\
+      1 & -1 & -1 & 1
+    \end{pmatrix},
+    \qquad
+    W=
+    \begin{pmatrix}
+      10 & 1 & 0 & 1\\
+      1 & 2 & 1 & 0\\
+      0 & 1 & 3 & 1\\
+      1 & 0 & 1 & 1
+    \end{pmatrix},
+    \qquad
+    x=
+    \begin{pmatrix}
+      1\\ 2\\ 0\\ -1
+    \end{pmatrix}
+    \]
+  </div>
+  <p>
+    \(H_4\) は正規化アダマール行列で、\(H_4^{\mathsf T}H_4=I\) を満たします。
+    \(W\) には \(10\) という外れ値が 1 個あり、最大絶対値は \(10\) です。
+  </p>
+
+  <h3>7.2 ステップ 1：重みをアダマール回転する</h3>
+  <div class="math-block">
+    \[
+    \mathit{inner}=H_4\,W\,H_4=
+    \begin{pmatrix}
+      6 & 2.5 & 2 & 1.5\\
+      2.5 & 2 & 1.5 & 2\\
+      2 & 1.5 & 4 & 2.5\\
+      1.5 & 2 & 2.5 & 4
+    \end{pmatrix}
+    \]
+  </div>
+  <p>
+    回転前は最大値 \(10\) が 1 個に集中していましたが、回転後の \(\mathit{inner}\) の最大値は \(6\) に下がり、
+    値が \(1.5\) 〜 \(6\) に散らばりました。二乗和は変わりません。保存されるのは、この \(\mathit{inner}\) を
+    トレリスで量子化したビット列です。
+  </p>
+
+  <h3>7.3 ステップ 2：推論時に活性化を回転して計算する</h3>
+  <p>入力 \(x\) を 4 要素ブロックとしてアダマール回転します（128 幅の代わりに 4 幅の縮小版）。</p>
+  <div class="math-block">
+    \[
+    x_r=H_4 x=
+    \begin{pmatrix}1\\0\\2\\-1\end{pmatrix}
+    \]
+  </div>
+  <p>次に回転済み重み \(\mathit{inner}\) と内積を取り、最後に出力側を回転して戻します。</p>
+  <div class="math-block">
+    \[
+    z=\mathit{inner}^{\mathsf T}x_r=
+    \begin{pmatrix}8.5\\3.5\\7.5\\2.5\end{pmatrix},
+    \qquad
+    y=H_4 z=
+    \begin{pmatrix}11\\5\\1\\0\end{pmatrix}
+    \]
+  </div>
+  <p>
+    直接 \(W^{\mathsf T}x\) を計算すると
+    \(W^{\mathsf T}x=(11,5,1,0)^{\mathsf T}\) で一致します。
+    つまり、重みを元に戻さなくても、活性化を回転すれば同じ計算になることを確認できます。
+  </p>
+
+  <h3>7.4 ステップ 3：\(\mathit{inner}\) をトレリスで符号化する</h3>
+  <p>
+    実際の EXL3 は 16 bit 窓・65,536 状態・16×16 タイル（256 ステップ）ですが、ここでは仕組みが見えるように
+    <strong>3 bit 窓・8 状態・1 bit/重み</strong>に縮小したトレリスを使います。\(\mathit{inner}\) の 16 個の値を
+    順番に並べたものを、16 ステップで量子化します。
+  </p>
+  <div class="math-block">
+    \[
+    t=(6,\ 2.5,\ 2,\ 1.5,\ 2.5,\ 2,\ 1.5,\ 2,\ 2,\ 1.5,\ 4,\ 2.5,\ 1.5,\ 2,\ 2.5,\ 4)
+    \]
+  </div>
+  <p>縮小コードブックは次の 8 状態です（実際のコードブックは 65,536 個の fp16 値を持ちます）。</p>
+  <table>
+    <tr><th>状態（3 bit）</th><th class="num">000</th><th class="num">001</th><th class="num">010</th><th class="num">011</th><th class="num">100</th><th class="num">101</th><th class="num">110</th><th class="num">111</th></tr>
+    <tr><td>コードブック値 \(C(s)\)</td><td class="num">1.0</td><td class="num">1.5</td><td class="num">2.0</td><td class="num">2.5</td><td class="num">3.0</td><td class="num">4.0</td><td class="num">5.0</td><td class="num">6.0</td></tr>
+  </table>
+  <p>
+    各ステップで新しいビット \(b_t\in\{0,1\}\) を 1 個読み、状態を
+    \(s_t=((s_{t-1}\ll 1)\mid b_t)\ \&\ 0b111\) と更新します。重みの値は \(C(s_t)\) です。
+    端は先頭に戻るテイルバイティングなので、最後の状態は最初の状態に戻ります。
+  </p>
+
+  <figure>
+    <img src="trellis.svg" alt="3 bit 窓・8 状態の縮小トレリスの遷移図。薄い線が取り得る遷移、太い青線が選ばれた経路。">
+    <figcaption>図：縮小トレリスの遷移図（最初の 6 ステップ）。各行が 3 bit 状態 \(000\)〜\(111\)、列が時刻 \(t\)。
+      薄い線は新しいビット 0/1 で行ける全遷移、太い青線が Viterbi で選ばれた経路です。</figcaption>
+  </figure>
+
+  <p>
+    この例では、目標値に最も近くなるビット列として
+    \(0010010011000011\) が選ばれました。最初の状態は \(011\)（最後の 3 bit が先頭につながるため）、
+    状態と出力は次のように遷移します。
+  </p>
+  <table>
+    <tr><th class="num">ステップ</th><th class="num">読むビット</th><th>状態（窓）</th><th class="num">コードブック値</th><th class="num">目標値</th><th class="num">誤差</th></tr>
+    <tr><td class="num">1</td><td class="num">0</td><td>110（6）</td><td class="num">5.0</td><td class="num">6.0</td><td class="num">-1.0</td></tr>
+    <tr><td class="num">2</td><td class="num">0</td><td>100（4）</td><td class="num">3.0</td><td class="num">2.5</td><td class="num">+0.5</td></tr>
+    <tr><td class="num">3</td><td class="num">1</td><td>001（1）</td><td class="num">1.5</td><td class="num">2.0</td><td class="num">-0.5</td></tr>
+    <tr><td class="num">4</td><td class="num">0</td><td>010（2）</td><td class="num">2.0</td><td class="num">1.5</td><td class="num">+0.5</td></tr>
+    <tr><td class="num">5</td><td class="num">0</td><td>100（4）</td><td class="num">3.0</td><td class="num">2.5</td><td class="num">+0.5</td></tr>
+    <tr><td class="num">6</td><td class="num">1</td><td>001（1）</td><td class="num">1.5</td><td class="num">2.0</td><td class="num">-0.5</td></tr>
+    <tr><td class="num">7</td><td class="num">0</td><td>010（2）</td><td class="num">2.0</td><td class="num">1.5</td><td class="num">+0.5</td></tr>
+    <tr><td class="num">8</td><td class="num">0</td><td>100（4）</td><td class="num">3.0</td><td class="num">2.0</td><td class="num">+1.0</td></tr>
+    <tr><td class="num">9</td><td class="num">1</td><td>001（1）</td><td class="num">1.5</td><td class="num">2.0</td><td class="num">-0.5</td></tr>
+    <tr><td class="num">10</td><td class="num">1</td><td>011（3）</td><td class="num">2.5</td><td class="num">1.5</td><td class="num">+1.0</td></tr>
+    <tr><td class="num">11</td><td class="num">0</td><td>110（6）</td><td class="num">5.0</td><td class="num">4.0</td><td class="num">+1.0</td></tr>
+    <tr><td class="num">12</td><td class="num">0</td><td>100（4）</td><td class="num">3.0</td><td class="num">2.5</td><td class="num">+0.5</td></tr>
+    <tr><td class="num">13</td><td class="num">0</td><td>000（0）</td><td class="num">1.0</td><td class="num">1.5</td><td class="num">-0.5</td></tr>
+    <tr><td class="num">14</td><td class="num">0</td><td>000（0）</td><td class="num">1.0</td><td class="num">2.0</td><td class="num">-1.0</td></tr>
+    <tr><td class="num">15</td><td class="num">1</td><td>001（1）</td><td class="num">1.5</td><td class="num">2.5</td><td class="num">-1.0</td></tr>
+    <tr><td class="num">16</td><td class="num">1</td><td>011（3）</td><td class="num">2.5</td><td class="num">4.0</td><td class="num">-1.5</td></tr>
+  </table>
+  <p class="note">
+    ステップ 1 の窓 \(110\) は、末尾のビット \(b_{15}b_{16}\) と先頭の \(b_1\) をつないだものです。
+    16 ステップ目で状態 \(011\) に戻るので、テイルバイティングが成立しています。
+    状態は「直前の 2 bit ＋ 新しいビット」で決まり、隣り合う重みが同じ窓を共有している点がトレリスの要点です。
+  </p>
+
+  <h3>7.5 復号結果と誤差</h3>
+  <p>選ばれた経路をコードブックで復号すると、次の \(\widehat{\mathit{inner}}\) になります。</p>
+  <div class="math-block">
+    \[
+    \widehat{\mathit{inner}}=
+    \begin{pmatrix}
+      5 & 3 & 1.5 & 2\\
+      3 & 1.5 & 2 & 3\\
+      1.5 & 2.5 & 5 & 3\\
+      1 & 1 & 1.5 & 2.5
+    \end{pmatrix},
+    \qquad
+    \widehat{\mathit{inner}}-\mathit{inner}=
+    \begin{pmatrix}
+      -1 & 0.5 & -0.5 & 0.5\\
+      0.5 & -0.5 & 0.5 & 1\\
+      -0.5 & 1 & 1 & 0.5\\
+      -0.5 & -1 & -1 & -1.5
+    \end{pmatrix}
+    \]
+  </div>
+  <p>
+    誤差の二乗和は \(10.5\) です。元の基底に戻すと次の近似行列になります。
+  </p>
+  <div class="math-block">
+    \[
+    \widehat W=H_4\,\widehat{\mathit{inner}}\,H_4=
+    \begin{pmatrix}
+      9.75 & 0.5 & -0.5 & 0.75\\
+      2 & 0.75 & 0.75 & -1\\
+      0.75 & 0.5 & 2.5 & 1.75\\
+      -1 & -0.25 & 1.75 & 1
+    \end{pmatrix}
+    \]
+  </div>
+  <p>
+    \(\widehat W\) と \(W\) を比べると、誤差が 1 個の外れ値だけに残るのではなく、行列全体に散らばっていることが分かります。
+    これは \(\mathit{inner}\) の誤差をアダマールで戻すと \(H_4 E H_4\) となり、直交変換が誤差を混ぜるためです。
+  </p>
+  <div class="callout">
+    <strong>縮小モデルの注意：</strong>この例のコードブックは 8 段階だけなので誤差が大きく、
+    \(\widehat{\mathit{inner}}\) を使った出力は \((14.75, 2.25, -0.75, -2.25)^{\mathsf T}\) と元の
+    \((11,5,1,0)^{\mathsf T}\) からずれます。実際の basalt は 16 bit 窓・65,536 状態のコードブックと
+    16×16 のタイルを使い、Viterbi 探索でビット列を選ぶため、ここでの誤差はあくまで仕組みを可視化するためのものです。
+  </div>
+</section>
+
+<section id="s8">
+  <h2>8. なぜ量子化誤差が減るのか（まとめ）</h2>
+  <table>
+    <tr><th>段階</th><th>起きること</th><th>量子化への効果</th></tr>
+    <tr>
+      <td><code>suh</code> / <code>svh</code></td>
+      <td>チャネルごとの大きさを揃える</td>
+      <td>極端に大きいチャネルが他を圧迫しない</td>
+    </tr>
+    <tr>
+      <td>アダマール回転（重み）</td>
+      <td>外れ値のエネルギーを 128 成分に分散。分布がよりガウス的になる</td>
+      <td>トレリスのコードブックで表現しやすい。誤差が特定の重みに固まらない</td>
+    </tr>
+    <tr>
+      <td>トレリス符号化</td>
+      <td>16 ビット窓の状態遷移として重み列を符号化</td>
+      <td>1 重みあたり少ないビットで高い精度。隣接重みの相関も利用できる</td>
+    </tr>
+    <tr>
+      <td>アダマール回転（活性化）</td>
+      <td>回転した座標系で内積を取る。128 ブロックの <code>amax</code> が下がる</td>
+      <td>q15 / fp16 hi+lo の刻み幅が細かくなり、活性化の量子化誤差も減る</td>
+    </tr>
+  </table>
+  <p>
+    <strong>整理すると：</strong>「重みのアダマール回転」は量子化しやすくするための前処理であり、
+    「活性化のアダマール回転」は回転した重みと整合させるための必須の計算＋活性化量子化の改善、という二重の意味があります。
+    どちらも「外れ値を分散させ、ブロックの最大値を下げ、量子化器にとって扱いやすい分布にする」という同じ原理を使っています。
+  </p>
+</section>
+
+<section id="s9">
+  <h2>9. CPU / GPU の具体的な数値形式</h2>
+  <table>
+    <tr><th>経路</th><th>活性化の扱い</th><th>重み・積の扱い</th></tr>
+    <tr>
+      <td>CPU decode（EXL3 / STQ）</td>
+      <td>\(x_r = H(s_{uh}\odot x)\) を 128 値ブロックごとに整数へ量子化（EXL3 は符号付き int16・\(d = \mathrm{amax}/32767\)、STQ PAIR1 は q15・\(d = \mathrm{amax}/16384\)）</td>
+      <td>コードブックの値をオンザフライ復号し、整数で厳密に積和。int32 の4分割和 → fp32 でスケール合成。scalar / AVX2 / AVX2-VNNI / AVX-512 / NEON でビット一致</td>
+    </tr>
+    <tr>
+      <td>GPU decode</td>
+      <td>fp32 で \(H(s_{uh}\odot x)\)。128 ブロックごとに 2 のべき乗スケール＋ fp16 の <code>hi + lo</code>（約 22 bit）</td>
+      <td>fp16 コードブック値をテンソルコア MMA へ。fp32 累積（hi/lo の和を分けて保持）</td>
+    </tr>
+    <tr>
+      <td>Prompt（prefill）</td>
+      <td>—</td>
+      <td>EXL3 はトレリスを fp16 に展開して fp16 GEMM（元の基底で fp32 計算し fp16 に1回丸め）。STQ も fp16 dequant + fp16 GEMM。Muse Glimmer の dense は MXFP8（mxf8f6f4）</td>
+    </tr>
+  </table>
+  <p class="note">
+    CPU の EXL3 では符号付き int16 の範囲で \(|q| \le 32767\)（\(d = \mathrm{amax}/32767\)）を使い、
+    STQ PAIR1 では q15（\(|q| \le 16384\)、\(d = \mathrm{amax}/16384\)）を使います。
+    コード実装は <code>src/kernels/cpu/exl3_cpu.cpp</code> と <code>stq_pair_cpu.cpp</code> にあります。
+  </p>
+</section>
+
+<section id="s10">
+  <h2>10. 実測値と速度の注意</h2>
+
+  <h3>10.1 Qwen3.8-Flash-Next の EXL3（wikitext KLD）</h3>
+  <table>
+    <tr><th>パック</th><th class="num">Mean KLD</th><th class="num">Top-1 一致</th><th class="num">PPL</th></tr>
+    <tr><td>EXL3 3.18 bpw</td><td class="num">0.09678</td><td class="num">90.00%</td><td class="num">3.3464</td></tr>
+    <tr><td>EXL3 3.68 bpw</td><td class="num">0.06239</td><td class="num">91.95%</td><td class="num">3.3154</td></tr>
+    <tr><td>NVFP4-DQ8</td><td class="num">0.05580</td><td class="num">92.15%</td><td class="num">3.2886</td></tr>
+  </table>
+  <p class="note">BF16 の PPL は 3.2733。</p>
+
+  <h3>10.2 DeepSeek-V4.1-Flash-1214 の STQ-Trellis（WikiText-2、1214 基準）</h3>
+  <table>
+    <tr><th>パック</th><th class="num">平均 bpw</th><th class="num">Loaded</th><th class="num">PPL</th><th class="num">KLD mean</th><th class="num">Top-1</th></tr>
+    <tr><td>STQ-3.250bpw</td><td class="num">3.250</td><td class="num">~217 GiB</td><td class="num">2.8472</td><td class="num">0.0308</td><td class="num">94.25%</td></tr>
+    <tr><td>STQ-2.750bpw</td><td class="num">2.750</td><td class="num">~185 GiB</td><td class="num">2.9255</td><td class="num">0.0519</td><td class="num">92.76%</td></tr>
+    <tr><td>STQ-2.250bpw</td><td class="num">2.250</td><td class="num">~154 GiB</td><td class="num">2.9730</td><td class="num">0.0912</td><td class="num">90.55%</td></tr>
+    <tr><td>STQ-1.750bpw</td><td class="num">1.750</td><td class="num">122.1 GiB</td><td class="num">3.1752</td><td class="num">0.1875</td><td class="num">85.92%</td></tr>
+  </table>
+
+  <h3>10.3 速度の注意</h3>
+  <ul>
+    <li>EXL3 の CPU 復号は、1 エキスパート・1 トークンで約 331 µs（Core Ultra 9 285K、3.5 bpw、1 スレッド）。うち約 83% がトークン数に依存しないトレリス状態復号です。</li>
+    <li>CPU に落ちたエキスパートはトレリス復号が計算律速になり、単純な整数量子化より 1 回のミスあたり 1.5〜1.6 倍高くつくと報告されています。</li>
+    <li>重みのアダマール回転は pack 時に済ませておくので、推論時の重み側の追加コストにはなりません。推論時に回すのは活性化側だけです。</li>
+  </ul>
+</section>
+
+<section id="s11">
+  <h2>11. 用語集・ソース</h2>
+  <table>
+    <tr><th>用語</th><th>意味</th></tr>
+    <tr><td>アダマール回転</td><td>正規化アダマール行列 H を掛ける直交変換。内積とノルムを保ち、成分を混ぜて外れ値を分散する</td></tr>
+    <tr><td>トレリス（trellis）</td><td>状態遷移の格子。ここでは 256 ステップのビット窓列とコードブックの組</td></tr>
+    <tr><td>状態（state）</td><td>各ステップの最後のビットで終わる 16 bit 窓。コードブックの添字（65,536 通り）</td></tr>
+    <tr><td>タイル</td><td>16×16＝256 重みの単位。EXL3 は <code>16K</code> 個の uint16、PAIR1 は <code>2n</code> バイト</td></tr>
+    <tr><td>テイルバイティング</td><td>ビット列の末尾を先頭につなげて環状に読むこと</td></tr>
+    <tr><td>bpw</td><td>bits per weight。1 重みあたりのビット数</td></tr>
+    <tr><td>PAIR1</td><td>STQ-Trellis のコードブック。1 コードワードから 2 重みを復号する</td></tr>
+    <tr><td>suh / svh</td><td>入力側・出力側の fp16 スケール（符号付き）ベクトル</td></tr>
+    <tr><td>mul1</td><td>EXL3 のコードブック種別。係数 <code>0x83DCD12D</code> のアフィン変換</td></tr>
+    <tr><td>q15</td><td>符号付き 15 bit（<code>|q| ≤ 16384</code>）の活性化整数表現</td></tr>
+  </table>
+
+  <h3>ソース上の場所</h3>
+  <table>
+    <tr><th>ファイル</th><th>内容</th></tr>
+    <tr><td><code>tools/convert/exl3.py</code></td><td>EXL3 trellis のリファレンス実装（<code>reconstruct</code>, <code>weight</code>, <code>mul1_table</code>, <code>hadamard</code>）</td></tr>
+    <tr><td><code>tools/convert/stq.py</code></td><td>STQ-Trellis のコードブック（PAIR1 / SPEC1 / STD1）と <code>tile_codewords</code>, <code>pair_decode</code>, <code>weight</code></td></tr>
+    <tr><td><code>tools/convert/exl3_checkpoint.py</code></td><td>EXL3 チェックポイントの読み込み・再パック</td></tr>
+    <tr><td><code>tools/convert/stq_pack.py</code></td><td>STQ-Trellis エキスパートを既存の <code>.basalt</code> に組み込む</td></tr>
+    <tr><td><code>src/kernels/cuda/exl3_rows.cuh</code>, <code>exl3_act.cuh</code></td><td>GPU 向けのトレリス行列積と活性化の回転・分割書き込み</td></tr>
+    <tr><td><code>src/kernels/cpu/exl3_cpu.cpp</code>, <code>stq_pair_cpu.cpp</code> ほか</td><td>CPU 向けの <code>hadamard128</code>, <code>exl3_prep</code>, <code>stq_prep</code>, PAIR1 復号（AVX2 / AVX-512 / NEON も同様）</td></tr>
+    <tr><td><code>docs/precision/exl3.md</code></td><td>EXL3 の形式・品質・速度の解説</td></tr>
+    <tr><td><code>docs/precision/deepseek41.md</code></td><td>DeepSeek-V4.1 の STQ-Trellis パックの説明と実測</td></tr>
+    <tr><td><code>docs/precision/museglimmer.md</code></td><td>Muse Glimmer の dense STQ-Trellis の説明</td></tr>
+    <tr><td><code>docs/models/deepseek41.md</code></td><td>コミュニティ STQ パックの一覧・起動例</td></tr>
+  </table>
+  <p class="src">
+    本ページは C:\work\basalt の上記ファイルと README / docs の記述を根拠にまとめたものです。
+    数値は各ドキュメントの測定条件（GPU・量子化設定など）に依存します。
+  </p>
+</section>
+
+</main>
+
+<footer>
+  basalt Trellis 調査メモ — 作成日 2026-12-30<br>
+  数式は MathJax 3（<code>mathjax/tex-svg.js</code> をローカル同梱）でレンダリングしています。
+</footer>
+
+<script>
+window.MathJax = {
+  tex: {
+    inlineMath: [['\\(', '\\)'], ['$', '$']],
+    displayMath: [['\\[', '\\]'], ['$$', '$$']],
+    processEscapes: true
+  },
+  svg: { fontCache: 'global' },
+  options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+};
+</script>
+<script src="mathjax/tex-svg.js"></script>
+
+</body>
+</html>

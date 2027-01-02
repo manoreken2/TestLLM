@@ -194,6 +194,26 @@
 
 <main>
 
+<div class="answer">
+  <p><strong>要点：GPU と STQ-Trellis（PAIR1）の相性</strong></p>
+  <ul>
+    <li>GPU は SIMD・テンソルコアの演算資源が豊富な一方、VRAM の帯域は相対的に足りなくなりやすい。LLM の decode では重みを毎トークン読むため、帯域律速になりやすい。</li>
+    <li>STQ-Trellis（PAIR1）は 1〜4 bpw 程度の低ビット幅で重みを保存し、推論時にトレリスの窓とコードブックから重みをオンザフライで復号する。<strong>メモリ使用量・帯域は少ないが、復号の計算量は多い</strong>。</li>
+    <li>PAIR1 は 1 コードワードから 2 重みを出すので、コードブック参照とトレリス状態の扱いを 2 重み分まとめられる。GPU の並列演算・fp16 コードブック復号・行列演算（テンソルコア）と相性がよい。</li>
+  </ul>
+  <p>したがって「GPU の余っている計算資源を使い、不足しがちなメモリ帯域と容量を節約する形式」という理解は<strong>基本的に正しい</strong>。PAIR1 は<strong>帯域を減らす代わりに計算を増やす</strong>GPU 向きのトレードオフを取った形式です（CPU でも動き、prefill は fp16 展開＋GEMM で処理されます）。</p>
+</div>
+
+<div class="callout">
+  <p><strong>弱点・注意点（向き不向き）</strong></p>
+  <ul>
+    <li><strong>不可逆の圧縮で、精度劣化の可能性がある：</strong>STQ-Trellis（PAIR1）は重みを 1〜4 bpw 程度のトレリスコードに置き換える<strong>非可逆圧縮</strong>で、元の BF16/FP32 重みに完全には戻せません。復号値は近似であり、量子化誤差は必ず残ります。ビットレートが低いほど精度は下がりやすく、basalt の docs の実測でも、Qwen4-35B-A3B の STQ は 4.000 bpw で KLD 0.0628、3.000 bpw で 0.1117、2.000 bpw で 0.2624（比較の NVFP4 は 0.0721）、DeepSeek-V4.1-Flash-1214 の STQ は 3.250 bpw で 0.0308、1.750 bpw で 0.1875 と、低ビットレートで劣化しています。Hessian 校正・活性化誤差補償・ビットレート配分で緩和できますが、劣化をゼロにはできません。校正データの用意や KLD・perplexity・タスク評価が必要で、モデルやタスクによって劣化の出方も変わります。重みを直接編集したり元の精度に戻したりすることもできません。</li>
+    <li><strong>パック作成が重く、オフライン作成が現実的：</strong>量子化には全 16×16 タイルでの Viterbi 探索（16/18 bit 窓でタイルあたり数百万〜数千万候補）、Hessian 校正・LDLQ の誤差フィードバック、Hadamard 回転、エキスパートごとのビットレート割り当てが必要で、BF16/FP32 の元重みから作るには時間と計算資源がかかります。GGUF など既存の量子化形式から作る場合も、復号・回転・再量子化の工程が増えます。basalt のエンジンは推論時に量子化せず、量子化器本体もリポジトリに含まれていません（既存 EXL3 チェックポイントの再パックや、コミュニティでオフライン作成された STQ パックの読み込みが中心）。そのため、<strong>あらかじめオフラインで作成・検証したパックファイルを用意して使う</strong>のが現実的です。</li>
+    <li><strong>推論時の計算コストと実装の複雑さ：</strong>帯域は減りますが、トレリス窓の読み出しとコードブック復号（PAIR1 は 2 重み/コードワード）が毎回入ります。decode は計算律速になりやすく、CPU に落ちたエキスパートでは復号が大きな割合を占めます。prefill では fp16 展開＋GEMM を行う経路があり、圧縮の恩恵は主に容量・帯域です。またコードブック定数、W16/W18 窓、レート、タイル並びが形式依存で、実装・パリティ検証・対応モデルの制約も増えます。</li>
+    <li><strong>圧縮できるのは主に重み：</strong>KV キャッシュや活性化は別の量子化・形式で扱われ、メモリ削減は重み部分に限られます。パックによっては dense/trunk を Q8_0 など別形式で保持します。</li>
+  </ul>
+</div>
+
 <nav class="toc">
   <h2>目次</h2>
   <ol>
@@ -623,6 +643,105 @@ for t = L - 1 down to 0:
       basalt には EXL3 / STQ の復号パリティテスト（<code>exl3_gpu_parity</code>、<code>stq_pair1_parity</code> など）があり、
       GPU / CPU / 参照実装の復号結果がビット一致することを確認します。</li>
   </ul>
+
+  <h3>5.10 Viterbi 探索だけを追う独立した具体例（W=4 bit 窓・K=2 bit/ステップ）</h3>
+  <p>
+    7.4 の 3 bit・8 状態の例は Trellis 符号化の仕組みを見るためのものでした。
+    ここではそれとは別に、<strong>Viterbi 探索の動きだけを追う</strong>ための小さな例を用意します。
+    \(W=4\) bit 窓、\(K=2\) bit/ステップ（1 ステップで 2 bit 読み、1 ステップごとに 1 つの重みを復号）です。
+    状態数は \(2^4=16\)、ステップ数は \(L=6\)（合計 12 bit）としました。
+    16 状態の DP 表は横に広くなりますが、全候補のコストとバックポインタを目で追える大きさです。
+  </p>
+
+  <h4>5.10.1 この例のルール</h4>
+  <ul>
+    <li><strong>状態：</strong>4 bit の窓 \(s\in\{0000,\ldots,1111\}\)（0〜15）。</li>
+    <li><strong>遷移：</strong>ステップ \(t\) で 2 bit のブロック \(b_t\in\{0,1,2,3\}\) を読み、
+      \[ s_t = \bigl((s_{t-1}\ll 2)\mid b_t\bigr)\ \mathbin{\mathrm{AND}}\ 0b1111 \]
+      と更新します。窓の上位 2 bit が直前のブロック、下位 2 bit が今回のブロックです。
+      十分に進むと \(s_t=[b_{t-1},b_t]\)（4 bit）になります。</li>
+    <li><strong>コードブック：</strong>説明用に \(C(s)=0.5s\) とします（状態 0〜15 に対して 0.0, 0.5, 1.0, …, 7.5）。
+      実際の EXL3 は mul1 のハッシュ式、PAIR1 は pair1 の式で全状態分の値を作ります（5.2、5.8）。</li>
+    <li><strong>目標値：</strong>\(x=(3.6,\ 1.1,\ 2.4,\ 5.9,\ 6.1,\ 3.4)\) の 6 個。枝コストは \(d_t(s)=(C(s)-x_t)^2\) です。</li>
+    <li><strong>テイルバイティング：</strong>12 bit のビット列を環状に読みます。6 個の 2 bit ブロックを \(b_1,\ldots,b_6\) とすると、
+      開始前の状態は末尾 4 bit \([b_5,b_6]\)、ステップ 6 の後の状態も \([b_5,b_6]\) で、
+      両者が一致する経路だけが閉路として有効です。</li>
+  </ul>
+
+  <div class="diagram">
+    <table>
+      <tr><th>状態 \(s\)</th><th class="num">0000</th><th class="num">0001</th><th class="num">0010</th><th class="num">0011</th><th class="num">0100</th><th class="num">0101</th><th class="num">0110</th><th class="num">0111</th><th class="num">1000</th><th class="num">1001</th><th class="num">1010</th><th class="num">1011</th><th class="num">1100</th><th class="num">1101</th><th class="num">1110</th><th class="num">1111</th></tr>
+      <tr><td>コードブック値 \(C(s)=0.5s\)</td><td class="num">0.0</td><td class="num">0.5</td><td class="num">1.0</td><td class="num">1.5</td><td class="num">2.0</td><td class="num">2.5</td><td class="num">3.0</td><td class="num">3.5</td><td class="num">4.0</td><td class="num">4.5</td><td class="num">5.0</td><td class="num">5.5</td><td class="num">6.0</td><td class="num">6.5</td><td class="num">7.0</td><td class="num">7.5</td></tr>
+    </table>
+  </div>
+
+  <h4>5.10.2 始状態を 0110 に固定した DP 表</h4>
+  <p>
+    この 6 ステップの例では、始状態の候補（4 bit で 16 通り）を順に試すと、
+    最も良い閉路の始状態は \(0110\) になりました。ここではその始状態を固定して、Viterbi の DP を 1 ステップずつ表にします。
+    開始前は状態 \(0110\) のコストだけを 0 にし、他の状態は到達不能（—）です。
+    各ステップでは、遷移先 \(s\) に対して \(p\bmod 2^{W-K}=s\gg K\) を満たす前状態 \(p\) の中から最小コストを選び、
+    枝コスト \(d_t(s)\) を足します。
+  </p>
+  <p>
+    <strong>ステップ 1 の計算例：</strong>始状態 \(0110\) に 2 bit を足すと、行ける状態は \(1000,1001,1010,1011\) の 4 つです。
+    \(C(s)\) はそれぞれ \(4.0,4.5,5.0,5.5\)、目標は \(3.6\) なので、コストは
+    \((4.0-3.6)^2=0.16\)、\((4.5-3.6)^2=0.81\)、\((5.0-3.6)^2=1.96\)、\((5.5-3.6)^2=3.61\) になります。
+    ステップ 2 では、たとえば状態 \(0001\) の前状態は下位 2 bit が \(00\) の状態（\(0000,0100,1000,1100\)）で、
+    到達可能なのは \(1000\)（コスト \(0.16\)）だけです。よって
+    \(0.16+(0.5-1.1)^2=0.16+0.36=0.52\) となります。
+    同じステップで状態 \(0010\) は \(0.16+(1.0-1.1)^2=0.17\) と目先のコストは小さいですが、Viterbi は \(0001\) の経路も消さずに残します。
+  </p>
+
+  <div class="diagram">
+    <table>
+      <tr><th class="num">ステップ</th><th class="num">0000</th><th class="num">0001</th><th class="num">0010</th><th class="num">0011</th><th class="num">0100</th><th class="num">0101</th><th class="num">0110</th><th class="num">0111</th><th class="num">1000</th><th class="num">1001</th><th class="num">1010</th><th class="num">1011</th><th class="num">1100</th><th class="num">1101</th><th class="num">1110</th><th class="num">1111</th></tr>
+      <tr><td class="num">1</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num"><strong>0.16</strong></td><td class="num">0.81</td><td class="num">1.96</td><td class="num">3.61</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>
+      <tr><td class="num">2</td><td class="num">1.37</td><td class="num"><strong>0.52</strong></td><td class="num">0.17</td><td class="num">0.32</td><td class="num">1.62</td><td class="num">2.77</td><td class="num">4.42</td><td class="num">6.57</td><td class="num">10.37</td><td class="num">13.52</td><td class="num">17.17</td><td class="num">21.32</td><td class="num">27.62</td><td class="num">32.77</td><td class="num">38.42</td><td class="num">44.57</td></tr>
+      <tr><td class="num">3</td><td class="num">7.13</td><td class="num">4.98</td><td class="num">3.33</td><td class="num">2.18</td><td class="num">0.68</td><td class="num">0.53</td><td class="num"><strong>0.88</strong></td><td class="num">1.73</td><td class="num">2.73</td><td class="num">4.58</td><td class="num">6.93</td><td class="num">9.78</td><td class="num">13.28</td><td class="num">17.13</td><td class="num">21.48</td><td class="num">26.33</td></tr>
+      <tr><td class="num">4</td><td class="num">35.49</td><td class="num">29.84</td><td class="num">24.69</td><td class="num">20.04</td><td class="num">15.74</td><td class="num">12.09</td><td class="num">8.94</td><td class="num">6.29</td><td class="num">4.49</td><td class="num">2.84</td><td class="num">1.69</td><td class="num"><strong>1.04</strong></td><td class="num">1.74</td><td class="num">2.09</td><td class="num">2.94</td><td class="num">4.29</td></tr>
+      <tr><td class="num">5</td><td class="num">38.95</td><td class="num">33.10</td><td class="num">27.75</td><td class="num">22.90</td><td class="num">18.90</td><td class="num">15.05</td><td class="num">11.70</td><td class="num">8.85</td><td class="num">6.10</td><td class="num">4.25</td><td class="num">2.90</td><td class="num">2.05</td><td class="num">1.05</td><td class="num"><strong>1.20</strong></td><td class="num">1.85</td><td class="num">3.00</td></tr>
+      <tr><td class="num">6</td><td class="num">12.61</td><td class="num">9.46</td><td class="num">6.81</td><td class="num">4.66</td><td class="num">3.16</td><td class="num">2.01</td><td class="num"><strong>1.36</strong></td><td class="num">1.21</td><td class="num">2.21</td><td class="num">3.06</td><td class="num">4.41</td><td class="num">6.26</td><td class="num">8.81</td><td class="num">11.66</td><td class="num">15.01</td><td class="num">18.86</td></tr>
+    </table>
+  </div>
+  <p class="note">
+    太字はバックトレースで選ばれた経路の状態です。表の各値は「その状態に至る最小累積コスト」を表します。
+    ステップ 6 の行では状態 \(0111\) の \(1.21\) が最小ですが、始状態 \(0110\) に戻る閉路ではないため採用できません。
+    閉路条件を満たす \(0110\) の \(1.36\) が、この固定始状態での答えです。
+  </p>
+
+  <h4>5.10.3 バックトレースと結果</h4>
+  <p>
+    ステップ 6 の状態 \(0110\) からバックポインタを逆にたどります。各ステップの状態の下位 2 bit が、そのステップで読んだ 2 bit ブロックです。
+  </p>
+  <table>
+    <tr><th class="num">ステップ</th><th class="num">読む 2 bit</th><th>状態（4 bit）</th><th class="num">\(C(s)\)</th><th class="num">目標 \(x_t\)</th><th class="num">誤差</th><th class="num">累積コスト</th></tr>
+    <tr><td class="num">1</td><td class="num">00</td><td>1000（8）</td><td class="num">4.0</td><td class="num">3.6</td><td class="num">+0.4</td><td class="num">0.16</td></tr>
+    <tr><td class="num">2</td><td class="num">01</td><td>0001（1）</td><td class="num">0.5</td><td class="num">1.1</td><td class="num">-0.6</td><td class="num">0.52</td></tr>
+    <tr><td class="num">3</td><td class="num">10</td><td>0110（6）</td><td class="num">3.0</td><td class="num">2.4</td><td class="num">+0.6</td><td class="num">0.88</td></tr>
+    <tr><td class="num">4</td><td class="num">11</td><td>1011（11）</td><td class="num">5.5</td><td class="num">5.9</td><td class="num">-0.4</td><td class="num">1.04</td></tr>
+    <tr><td class="num">5</td><td class="num">01</td><td>1101（13）</td><td class="num">6.5</td><td class="num">6.1</td><td class="num">+0.4</td><td class="num">1.20</td></tr>
+    <tr><td class="num">6</td><td class="num">10</td><td>0110（6）</td><td class="num">3.0</td><td class="num">3.4</td><td class="num">-0.4</td><td class="num">1.36</td></tr>
+  </table>
+  <p>
+    得られたビット列は \(00\,01\,10\,11\,01\,10\)、つまり 12 bit の
+    <code>000110110110</code> です。末尾 4 bit は \(01\,10=0110\) で始状態と一致し、
+    ステップ 6 の後の状態も \(0110\) なのでテイルバイティングが成立しています。
+    合計二乗誤差は \(1.36\) です。
+  </p>
+
+  <div class="callout">
+    <strong>貪欲法との違い：</strong>ステップ 2 で目先の誤差だけを見ると、状態 \(0010\)（\(C=1.0\)、誤差 \(0.01\)）を選びたくなります。
+    しかし \(0010\) を選ぶとその後大きく外れ、最終状態は \(0011\)、累積コストは \(25.71\) で閉路条件も満たしません。
+    Viterbi はステップ 2 で状態 \(0001\)（累積 \(0.52\)）の経路も残しておくため、
+    全体で最小の閉路（\(0110\) に戻る、\(1.36\)）を見つけられます。
+  </div>
+
+  <div class="answer">
+    <strong>この例で見えたこと：</strong>Viterbi は各状態に「最小累積コスト」と「前状態（バックポインタ）」を 1 つ持ち、ステップごとに更新するだけです。
+    最後に閉路条件を満たす終状態からバックポインタをたどると、ビット列が復元できます。
+    \(W=4,K=2\) では 16 状態・6 ステップで、全 4096 通りのビット列を調べなくても、この手順で最良の閉路を見つけられます。
+  </div>
 </section>
 
 <section id="s6">
@@ -805,10 +924,33 @@ for t = L - 1 down to 0:
     <tr><th>状態（3 bit）</th><th class="num">000</th><th class="num">001</th><th class="num">010</th><th class="num">011</th><th class="num">100</th><th class="num">101</th><th class="num">110</th><th class="num">111</th></tr>
     <tr><td>コードブック値 \(C(s)\)</td><td class="num">1.0</td><td class="num">1.5</td><td class="num">2.0</td><td class="num">2.5</td><td class="num">3.0</td><td class="num">4.0</td><td class="num">5.0</td><td class="num">6.0</td></tr>
   </table>
+
+  <p><strong>この縮小コードブック \(C(s)\) の作り方（具体的手順）：</strong></p>
+  <ol>
+    <li><strong>目標値 \(t\) の範囲と分布を見る：</strong>\(t\) の値は \(1.5,2,2.5,4,6\) の 5 種類（最小 1.5、最大 6.0）です。\(1.5,2,2.5\) が多く、\(4,6\) は少ない分布です。</li>
+    <li><strong>8 段階の代表値（レベル）を決める：</strong>説明用に、低い値付近を細かく、大きい値を粗く取ります。ここでは \(1.0,1.5,2.0,2.5,3.0,4.0,5.0,6.0\) を選びました（\(1.0\sim3.0\) は 0.5 刻み、\(4.0\sim6.0\) は 1.0 刻み）。</li>
+    <li><strong>状態番号に割り当てる：</strong>8 状態 \(s=000_2,\ldots,111_2\) に上の 8 値を順番に割り当て、\(C(s)\) の表を固定します。\(C(000)=1.0,\ldots,C(111)=6.0\) です。</li>
+    <li><strong>探索前に表を固定する：</strong>Viterbi 探索は \(C(s)\) を書き換えず、各ステップの枝コスト \((C(s_t)-t_t)^2\) の計算にだけ使います。</li>
+  </ol>
+  <p>
+    つまり、7.4 の \(C(s)\) は \(t\) から自動計算したものではなく、<strong>説明用に手で作った 8 段階のルックアップ表</strong>です。
+    実際の EXL3 では、全 65,536 状態 \(s\) に対して 5.2 の式
+    \(p=(s\cdot\mathrm{0x83DCD12D})\bmod 2^{32}\)、4 バイトの和 \(\mathrm{bytesum}\)、
+    \(C(s)=\mathrm{fp16}((1024+\mathrm{bytesum})\cdot\mathrm{fp16}(\mathrm{0x1EEE})+\mathrm{fp16}(\mathrm{0xC931}))\)
+    を機械的に計算して表を作ります（basalt の <code>tools/convert/exl3.py</code> の <code>mul1_table</code>）。
+    PAIR1 も同様に、状態窓とレートごとの定数 \((mult,rot,mask_0,mask_1)\) から <code>pair_decode</code> で 2 個の fp16 値を計算してコードブックにします（5.8）。
+  </p>
+
   <p>
     各ステップで新しいビット \(b_t\in\{0,1\}\) を 1 個読み、状態を
     \(s_t=((s_{t-1}\ll 1)\mid b_t)\ \&\ 0b111\) と更新します。重みの値は \(C(s_t)\) です。
     端は先頭に戻るテイルバイティングなので、最後の状態は最初の状態に戻ります。
+  </p>
+  <p class="note">
+    <strong>最初の状態 \(011\) について：</strong>これは Trellis 符号化アルゴリズムが「最初は必ず \(011\) から始める」と決めているからではありません。
+    テイルバイティングではビット列が環状なので、開始前の窓はビット列の末尾の 3 bit になります。
+    この例で選ばれたビット列 \(0010010011000011\) の末尾 3 bit が \(011\) なので、始状態が \(011\) になるのです。
+    別のビット列を選べば始状態も変わります（Viterbi は最後に始状態へ戻る閉路を選びます）。
   </p>
 
   <figure>

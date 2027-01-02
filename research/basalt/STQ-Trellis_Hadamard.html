@@ -454,6 +454,47 @@
     <li>タイルはペア優先の <code>[OT/2][IT][2][n]</code> で保存されます。</li>
   </ul>
 
+  <h4>5.3.1 コードブックを GPU 上で計算生成するために置くパラメータ</h4>
+  <p>
+    <strong>結論：コードブック全体（65,536 状態分など）を GPU のグローバルメモリに置く必要はありません。</strong>
+    basalt の GPU カーネルは、トレリスの窓（state / codeword）からコードブック値をその場で計算します。
+    必要なのは小さな定数だけで、それらはカーネル内の即値（<code>constexpr</code>）や起動引数のコンスタントメモリに入り、
+    モデルごとに <code>cudaMalloc</code> するコードブック配列はありません。
+  </p>
+  <table>
+    <tr><th>コードブック</th><th>計算に必要な定数</th><th>サイズの目安</th><th>basalt GPU での持ち方</th></tr>
+    <tr>
+      <td>EXL3 <code>mul1</code></td>
+      <td>乗数 <code>0x83DCD12D</code>（uint32）、<code>k_inv</code> fp16 <code>0x1EEE</code>、<code>k_bias</code> fp16 <code>0xC931</code>。式の <code>1024</code> はずらし <code>0x6400</code> として命令に埋め込み</td>
+      <td>uint32 1 個＋fp16 2 個で 8 バイト（<code>1024</code> は別途埋め込み）</td>
+      <td>カーネル内の即値（<code>__dp4a</code>、<code>__hfma2</code>）。グローバルメモリの割り当てなし</td>
+    </tr>
+    <tr>
+      <td>PAIR1（W16 / W18）</td>
+      <td>使用レートごとに <code>mult</code>、<code>mask0</code>、<code>mask1</code>（各 uint32）。元の <code>rot</code> は 3 か 19 だが、19 のときは <code>mask1</code> の 16 bit 上半分・下半分を入れ替えておき、GPU では常に <code>rot = 3</code> として扱う。4096 倍の <code>0x6C00</code> は定数</td>
+      <td>使用レートあたり 12 バイト（<code>PairRow</code> 全体では <code>rot</code> 込み 16 バイト）。全 25 行でも 400 バイト。W16/W18 の 36 形式はこの行を共有</td>
+      <td>単一レートのカーネルでは <code>constexpr</code> の即値。混在レートのカーネルでは <code>PairV8Bucket</code> として起動引数に入る（バケット 1 個 48 バイト、最大 36 個でも約 1.7 KB、<code>PairV8Args</code> 全体は 4 KB 未満）。グローバルメモリの割り当てなし</td>
+    </tr>
+    <tr>
+      <td>窓のマスク</td>
+      <td>W16 は <code>0xFFFF</code>、W18 は <code>0x3FFFF</code>（窓幅から決まる）</td>
+      <td>定数</td>
+      <td>即値または <code>PairParams</code> の <code>cw_mask</code>（uint32）。追加の配列なし</td>
+    </tr>
+  </table>
+  <p>
+    参考として、もしコードブックを事前計算して GPU に置く場合の表サイズは、
+    EXL3 が 65,536 × fp16 = 128 KiB、PAIR1 が W16 で 65,536 × 2 × fp16 = 256 KiB、
+    W18 で 262,144 × 2 × fp16 = 1 MiB になります。basalt の通常のトレリス行列積カーネルはこれらを確保せず、
+    圧縮されたトレリスタイル（ビット列）だけを VRAM に置き、窓を取り出すたびに上の定数から fp16 値を計算します。
+  </p>
+  <p class="note">
+    EXL3 の <code>mul1</code> の値は状態そのものではなく <code>bytesum</code>（0〜1020）だけで決まるため、
+    理論上は 1021 個の値で全 65,536 状態を表せます。実際に qwen4exp の PLE 専用デコード経路
+    （<code>src/models/qwen4exp/kernels/ple_dev.cu</code>）は、この 1021 個の float 表（4,084 バイト）を
+    GPU にアップロードして引いています。ただし通常の EXL3 / STQ の行列積カーネルは表を持たず、上記の定数から都度計算します。
+  </p>
+
   <h3>5.4 Viterbi 探索とは — 最良のビット列を動的計画法で選ぶ</h3>
   <p>
     量子化（パック作成）では、各タイルの目標値 \(x_0,\dots,x_{L-1}\) に対して、復号結果 \(C(s_t)\) ができるだけ近くなるビット列を選びます。
